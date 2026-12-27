@@ -71,7 +71,7 @@ setMethod("MaxEnt", signature(x="missing", p="missing"),
 			}
 			options(predicts_maxent=v)
 		} else {
-			v = getOption("dismo_maxent")
+			v = getOption("predicts_maxent")
 		}
 		if (!silent) {
 			message(paste("This is MaxEnt version", v))
