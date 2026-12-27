@@ -165,7 +165,11 @@ partialResponse <- function(model, data, var=NULL, rng=NULL, nsteps=25, plot=TRU
 		on.exit(graphics::par(old.par))
 		graphics::par(mfrow=nrnc)
 		for (i in 1:length(out)) {
-			plot(out[[i]], type="l", las=1)
+			if (is.factor(data[[ var[i] ]])) {
+				graphics::barplot(out[[i]]$p, names.arg=out[[i]][[1]], las=1, xlab=var[i], ylab="mean prediction")
+			} else {
+				plot(out[[i]], type="l", las=1, ylab="mean prediction")
+			}
 		}
 		invisible(out)
 	} else {
@@ -184,15 +188,19 @@ partialResponse2 <- function(model, data, var1, var2, var2levels, rng=NULL, nste
 		increment <- (rng[2] - rng[1])/(nsteps-2)
 		steps <- seq(rng[1]-increment, rng[2]+increment, increment)
 	}
+	if (is.factor(data[[var2]])) {
+		stopifnot(all(var2levels %in% levels(data[[var2]])))
+	}
 	res <- rep(NA, length(steps))
 	out <- data.frame(var1=steps)	
 	for (v in var2levels) {
-		data[[var2]] <- v
+		# [] to keep factors
+		data[[var2]][] <- v
 		for (i in 1:length(steps)) {
 			# to handle factors (#16)
 			data[data[[var1]] != steps[i], var1] <- steps[i]
 			##data[[var1]] <- steps[i]
-			p <- stats::predict(model, data, ...)
+			p <- predict(model, data, ...)
 			res[i] <- mean(p)
 		}
 		out[[paste(var2, v, sep="_")]] <- res
