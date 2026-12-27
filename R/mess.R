@@ -87,6 +87,8 @@ setMethod(
           function(j) .messi_sorted(vv[, j], sv[[j]]),
           numeric(nrow(vv))
         )
+        # vapply returns a vector if there is only one row
+        mm <- matrix(mm, ncol = ncol(v))
         suppressWarnings(m <- apply(mm, 1, min, na.rm = TRUE))
         m[!is.finite(m)] <- NA
         terra::writeValues(
@@ -111,7 +113,11 @@ setMethod("mess", signature(x = "data.frame"), function(x, v, full = FALSE) {
       function(i) .messi(x[, i], v[, i]),
       numeric(nrow(x))
     )
-    rmess <- apply(mm, 1, min, na.rm = TRUE)
+    # vapply returns a vector if there is only one row
+    mm <- matrix(mm, ncol = ncol(x))
+    suppressWarnings(rmess <- apply(mm, 1, min, na.rm = TRUE))
+    # rows with only missing values
+    rmess[rmess == Inf] <- NA
     if (full) {
       out <- data.frame(mm, rmess)
       nms <- paste0(names(x), "_mess")
