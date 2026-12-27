@@ -5,12 +5,16 @@ Description: Methods for spatial predictive modeling, especially for spatial dis
 Version: 0.2-3
 Date: 2026-12-27
 Depends: R (>= 3.5.0), methods, terra
+Imports: Rcpp
+LinkingTo: Rcpp
 Encoding: UTF-8
 Suggests: disdat, rJava, tinytest
 Authors@R: c(
 	person("Robert J.", "Hijmans", role = c("cre", "aut"),  
 			email = "r.hijmans@gmail.com", comment = c(ORCID = "0000-0001-5872-2872")),
-	person("Steven", "Phillips", role = "aut"),
+	person("Steven", "Phillips", role = c("aut", "cph")),
+	person("Miro", "Dudík", role = "cph"),
+	person("Rob", "Schapire", role = "cph"),
     person(c("A.", "Márcia"), "Barbosa", role="ctb", comment=c(ORCID="0000-0001-8972-7713")), 	
 	person("Chris", "Brunsdon", role = "ctb"),
     person("Barry", "Rowlingson", role="ctb", comment=c(ORCID="0000-0002-8586-6625")))

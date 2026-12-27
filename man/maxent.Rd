@@ -19,14 +19,14 @@ Build a "maxent" (Maximum Entropy) species distribution model. The function uses
 
 Background points are sampled randomly from the cells that are not \code{NA} in the first predictor variable, unless background points are specified with argument \code{a}. 
 
-This function uses the MaxEnt species distribution model software by Phillips, Dudik and Schapire available \href{https://biodiversityinformatics.amnh.org/open_source/maxent/}{here}.
+This function uses the MaxEnt species distribution model software by Phillips, Dudik and Schapire available \href{https://biodiversityinformatics.amnh.org/open_source/maxent/}{here}. That is a Java program, and you need the "rJava" package to use it. With \code{java=FALSE} a C++ translation of that software (version 3.4.4) is used instead. In that case Java is not needed.
 }
 
 \usage{
 \S4method{MaxEnt}{SpatRaster,ANY}(x, p, a=NULL, removeDuplicates=TRUE, nbg=10000, 
-		biasfile=NULL, args=NULL, path=NULL, ...)
+		biasfile=NULL, args=NULL, path=NULL, java=TRUE, ...)
 
-\S4method{MaxEnt}{data.frame,numeric}(x, p, args=NULL, path, silent=FALSE, ...)
+\S4method{MaxEnt}{data.frame,numeric}(x, p, args=NULL, path=NULL, silent=FALSE, java=TRUE, ...)
 
 \S4method{MaxEnt}{missing,missing}(x, p, silent=FALSE, ...)
 }
@@ -52,10 +52,20 @@ If \code{x} is a data.frame, \code{p} should be a vector with a length equal to 
 
 \item{silent}{Boolean. If \code{TRUE} a message is printed}
 
+\item{java}{logical. If \code{TRUE} the original Java software is used. If \code{FALSE} the C++ version is used. See Details}
+
 \item{...}{Additional arguments}
 }
 
 
+
+\details{
+The C++ version (\code{java=FALSE}) follows the same steps as the Java version, and the predictions are the same, except for very small rounding differences. The exception is in the results that depend on a threshold (such as the "area" and "omission" values). These can be a bit different because they are sensitive to rounding. The report that is shown in a browser is simpler. 
+
+Some of the \code{args} for special cases are not supported by the C++ version, and give an error. With \code{args="randomseed"}, or with bootstrap or subsample replicates, you can use \code{\link{set.seed}} to get reproducible results with the C++ version. 
+
+\code{\link[predicts]{predict}} uses the version that was used to fit the model.
+}
 
 \value{
 An object of class 'MaxEnt_model'. Or a 'MaxEnt_model_replicates' object if you use 'replicates=' as part of the \code{args} argument. 
@@ -103,6 +113,9 @@ me <- MaxEnt(preds, occtrain)
 
 # see the MaxEnt results in a browser:
 me
+
+# use the C++ version
+mc <- MaxEnt(preds, occtrain, java=FALSE)
 
 # use "args"
 me2 <- MaxEnt(preds, occtrain, args=c("-J", "-P"))

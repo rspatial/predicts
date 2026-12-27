@@ -1,3 +1,5 @@
+useDynLib(predicts, .registration=TRUE)
 import("methods", "terra")
+importFrom(Rcpp, evalCpp)
 exportPattern("^[^\\.\\_]")
 exportMethods("plot", "predict")

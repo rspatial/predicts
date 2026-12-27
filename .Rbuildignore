@@ -4,3 +4,4 @@ LICENSE
 README.md
 TODO
 ^revdep$
+^maxent_quirks\.md$

@@ -10,14 +10,16 @@ setClass("MaxEnt_model",
 		results = "matrix",
 		path = "character",
 		html = "character",
-		levels = "list"		
+		levels = "list",
+		java = "logical"
 	),	
 	prototype (	
 		lambdas = as.vector(NA),
 		results = as.matrix(NA),
 		path = "",
 		html = "",
-		levels = list()
+		levels = list(),
+		java = TRUE
 	),
 )
 
@@ -154,7 +156,7 @@ setMethod("MaxEnt", signature(x="missing", p="missing"),
 
 #factors=NULL, 
 setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"), 
-	function(x, p, a=NULL, removeDuplicates=TRUE, nbg=10000, biasfile=NULL, args=NULL, path=NULL, ...) {
+	function(x, p, a=NULL, removeDuplicates=TRUE, nbg=10000, biasfile=NULL, args=NULL, path=NULL, java=TRUE, ...) {
 
 		dots <- list(...)
 		if (!is.null(dots$args)) { #redundant with <data.frame> method check but nice to catch early
@@ -237,7 +239,7 @@ setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"),
 #		}
 		
 		p <- c(rep(1, nrow(pv)), rep(0, nrow(av)))
-		MaxEnt(v, p, path=path, args=args, ...)	
+		MaxEnt(v, p, path=path, args=args, java=java, ...)	
 	}
 )
 
@@ -257,10 +259,26 @@ setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"),
 
 
 
+# Adjust the report made by the Java software. The C++ version directly makes the final file
+.maxent_html <- function(path, from, to, java) {
+	f <- file.path(path, to)
+	if (java) {
+		html <- readLines(file.path(path, from))
+		html[1] <- "<title>Maxent model</title>"
+		html[2] <- "<CENTER><H1>Maxent model</H1></CENTER>"
+		html[3] <- sub("model for species", "model result", html[3])
+		newtext <- paste("using 'predicts' version ", utils::packageDescription("predicts")$Version, "& Maxent version")
+		html[3] <- sub("using Maxent version", newtext, html[3])
+		writeLines(html, f)
+	}
+	normalizePath(f)
+}
+
+
 setMethod("MaxEnt", signature(x="data.frame", p="numeric"), 
-	function(x, p, args=NULL, path=NULL, silent=FALSE, ...) {
+	function(x, p, args=NULL, path=NULL, silent=FALSE, java=TRUE, ...) {
 	
-		stopifnot(MaxEnt(silent=TRUE))
+		if (java) stopifnot(MaxEnt(silent=TRUE))
 
 		x <- cbind(p, x)
 		x <- stats::na.omit(x)
@@ -282,6 +300,7 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 		x <- x[, -1 ,drop=FALSE]
 
 		me <- new("MaxEnt_model")
+		me@java <- java
 
 		me@presence <- x[p==1, ,drop=FALSE]
 		me@absence <- x[p==0, ,drop=FALSE]
@@ -300,66 +319,52 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 		#me@presence <- pv
 		#me@absence <- av
 		
-		pv <- cbind(data.frame(species="species"), x=1:nrow(pv), y=1:nrow(pv), pv)
-		av <- cbind(data.frame(species="background"), x=1:nrow(av), y=1:nrow(av), av)
+		if (java) {
+			pv <- cbind(data.frame(species="species"), x=1:nrow(pv), y=1:nrow(pv), pv)
+			av <- cbind(data.frame(species="background"), x=1:nrow(av), y=1:nrow(av), av)
 		
-		pfn <- paste(dirout, "/presence", sep="")
-		afn <- paste(dirout, "/background", sep="")
-		utils::write.csv(pv, file=pfn, row.names=FALSE)
-		utils::write.csv(av, file=afn, row.names=FALSE)
+			pfn <- paste(dirout, "/presence", sep="")
+			afn <- paste(dirout, "/background", sep="")
+			utils::write.csv(pv, file=pfn, row.names=FALSE)
+			utils::write.csv(av, file=afn, row.names=FALSE)
 
-		mxe <- rJava::.jnew("mebridge")
+			mxe <- rJava::.jnew("mebridge")
 		
-		names(args) = NULL
-		replicates <- predicts:::.getreps(args) 
-		args <- c("-z", args)
+			names(args) = NULL
+			replicates <- predicts:::.getreps(args) 
+			args <- c("-z", args)
 
-		# factors = NULL
-		if (is.null(factors)) {
-			str <- rJava::.jcall(mxe, "S", "fit", c("autorun", "-e", afn, "-o", dirout, "-s", pfn, args)) 
+			# factors = NULL
+			if (is.null(factors)) {
+				str <- rJava::.jcall(mxe, "S", "fit", c("autorun", "-e", afn, "-o", dirout, "-s", pfn, args)) 
+			} else {
+				str <- rJava::.jcall(mxe, "S", "fit", c("autorun", "-e", afn, "-o", dirout, "-s", pfn, args), rJava::.jarray(factors))
+			}
+			if (!is.null(str)) {
+				stop(paste0("args not understood:\n", str))
+			}
 		} else {
-			str <- rJava::.jcall(mxe, "S", "fit", c("autorun", "-e", afn, "-o", dirout, "-s", pfn, args), rJava::.jarray(factors))
-		}
-		if (!is.null(str)) {
-			stop(paste0("args not understood:\n", str))
+			replicates <- .mx_fit(pv, av, factors, args, dirout)
 		}
 
-	
 		if (replicates > 1) {
 		
 			mer <- new("MaxEnt_model_replicates")
 			d <- t(utils::read.csv(file.path(dirout, "maxentResults.csv")))
 			d1 <- d[1,]
 			d <- d[-1, ,drop=FALSE]
+			d[d=="na"] <- NA
 			dd <- matrix(as.numeric(d), ncol=ncol(d))
 			rownames(dd) <- rownames(d)
 			colnames(dd) <- d1
 			mer@results <- dd
-			f <- file.path(dirout, "species.html")
-			html <- readLines(f)
-			html[1] <- "<title>Maxent model</title>"
-			html[2] <- "<CENTER><H1>Maxent model</H1></CENTER>"
-			html[3] <- sub("model for species", "model result", html[3])
-			newtext <- paste("using 'predicts' version ", utils::packageDescription("predicts")$Version, "& Maxent version")
-			html[3] <- sub("using Maxent version", newtext, html[3])
-			f <- file.path(dirout, "maxent.html")
-			writeLines(html, f)	
-			mer@html <- normalizePath(f)
+			mer@html <- .maxent_html(dirout, "species.html", "maxent.html", java)
 						
 			for (i in 0:(replicates-1)) {	
 				mex <- me
 				mex@lambdas <- unlist( readLines( file.path(dirout, paste0("species_", i, ".lambdas") ) ))
 					
-				f <- file.path(mex@path, paste0("species_", i, ".html"))
-				html <- readLines(f)
-				html[1] <- "<title>Maxent model</title>"
-				html[2] <- "<CENTER><H1>Maxent model</H1></CENTER>"
-				html[3] <- sub("model for species", "model result", html[3])
-				newtext <- paste("using 'predicts' version ", utils::packageDescription("predicts")$Version, "& Maxent version")
-				html[3] <- sub("using Maxent version", newtext, html[3])
-				f <- paste(mex@path, "/maxent_", i, ".html", sep="")
-				writeLines(html, f)
-				mex@html <- normalizePath(f)
+				mex@html <- .maxent_html(dirout, paste0("species_", i, ".html"), paste0("maxent_", i, ".html"), java)
 				mer@models[[i+1]] <- mex
 				mer@models[[i+1]]@results <- dd[, i+1, drop=FALSE]				
 			}
@@ -380,16 +385,7 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 			rownames(dd) <- rownames(d)
 			me@results <- dd
 			
-			f <- file.path(me@path, "species.html")
-			html <- readLines(f)
-			html[1] <- "<title>Maxent model</title>"
-			html[2] <- "<CENTER><H1>Maxent model</H1></CENTER>"
-			html[3] <- sub("model for species", "model result", html[3])
-			newtext <- paste("using 'predicts' version ", utils::packageDescription("predicts")$Version, "& Maxent version")
-			html[3] <- sub("using Maxent version", newtext, html[3])
-			f <- file.path(me@path, "maxent.html")
-			writeLines(html, f)	
-			me@html <- normalizePath(f)
+			me@html <- .maxent_html(dirout, "species.html", "maxent.html", java)
 		}
 		
 		me
@@ -430,7 +426,7 @@ setMethod("plot", signature(x="MaxEnt_model"),
 
 setMethod("predict", signature(object="MaxEnt_model_replicates"), 
 	function(object, x, ext=NULL, filename="", args="", ...) {
-		stopifnot(MaxEnt(silent=TRUE))
+		if (.maxent_java(object@models[[1]])) stopifnot(MaxEnt(silent=TRUE))
 
 		n <- length(object@models)
 		if (filename != "") {
@@ -450,6 +446,12 @@ setMethod("predict", signature(object="MaxEnt_model_replicates"),
 )
 
 
+
+
+# models made with previous versions do not have the "java" slot
+.maxent_java <- function(object) {
+	!methods::.hasSlot(object, "java") || object@java
+}
 
 
 .maxent_predict <- function(object, mxe, args, x) {
@@ -477,8 +479,12 @@ setMethod("predict", signature(object="MaxEnt_model_replicates"),
 	ok <- rowSums(is.na(x)) == 0
 	if (sum(ok) > 0) {
 		x <- as.matrix(x[ok, ,drop=FALSE])
-		p <- rJava::.jcall(mxe, "[D", "predict", lambdas, rJava::.jarray(colnames(x)), rJava::.jarray(x, dispatch=TRUE), args)
-		p[p < -9999] <- NA
+		if (.maxent_java(object)) {
+			p <- rJava::.jcall(mxe, "[D", "predict", lambdas, rJava::.jarray(colnames(x)), rJava::.jarray(x, dispatch=TRUE), args)
+			p[p < -9999] <- NA
+		} else {
+			p <- .maxent_predict_cpp(object@lambdas, x, colnames(x), args)
+		}
 		out[ok] <- p
 	}
 	out
@@ -489,17 +495,21 @@ setMethod("predict", signature(object="MaxEnt_model_replicates"),
 setMethod("predict", signature(object="MaxEnt_model"), 
 	function(object, x, ext=NULL, args="", filename="", ...) {
 
-		stopifnot(MaxEnt(silent=TRUE))
-
-		args <- c(args, "")
-		lambdas <- paste(object@lambdas, collapse="\n")
 		variables <- colnames(object@presence)
-			
-		mxe <- rJava::.jnew("mebridge") 		
-		args <- c("-z", args)
-		tst <- rJava::.jcall(mxe, "S", "testPredictArgs", lambdas, args) 
-		if (!is.null(tst)) {
-			stop("args not understood:\n", tst)
+		if (.maxent_java(object)) {
+			stopifnot(MaxEnt(silent=TRUE))
+			args <- c(args, "")
+			lambdas <- paste(object@lambdas, collapse="\n")
+				
+			mxe <- rJava::.jnew("mebridge") 		
+			args <- c("-z", args)
+			tst <- rJava::.jcall(mxe, "S", "testPredictArgs", lambdas, args) 
+			if (!is.null(tst)) {
+				stop("args not understood:\n", tst)
+			}
+		} else {
+			mxe <- NULL
+			args <- .mx_predict_args(args)
 		}
 
 		if (!inherits(x, "SpatRaster")) {

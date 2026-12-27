@@ -1,3 +1,8 @@
+# version 0.2-3
+
+- `MaxEnt` gains argument `java=TRUE`. With `java=FALSE` a C++ translation of the MaxEnt software is used, such that Java is not needed. See `maxent_quirks.md` in the source code for peculiarities of the software that were kept
+
+
 # version 0.2-2
 
 - example data `bio.tif` layer `bio9` was an exact copy of `bio1`; it now contains mean temperature of the driest quarter
