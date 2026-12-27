@@ -361,7 +361,7 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 				writeLines(html, f)
 				mex@html <- normalizePath(f)
 				mer@models[[i+1]] <- mex
-				mer@models[[i+1]]@results <- dd[, 1+1, drop=FALSE]				
+				mer@models[[i+1]]@results <- dd[, i+1, drop=FALSE]				
 			}
 			
 			return(mer)
