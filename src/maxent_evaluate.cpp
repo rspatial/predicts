@@ -9,14 +9,14 @@
 namespace maxent {
 
 // The standard deviation is as in DeLong et al. 1988, equation 2
-AUC getAUC(dvec d, dvec y) {
+AUC getAUC(dvec d, dvec y, const Fix &fix) {
 	AUC out;
 	if (d.empty() || y.empty()) return out;
 	std::sort(d.begin(), d.end());
 	std::sort(y.begin(), y.end());
 	long long dn=d.size(), yn=y.size(), dc=0, yc=0;
 	long long auc2=0, e104=0, e014=0, e114=0, aucmax2=0;
-	double cum = 0;
+	double cum=0, aucmax=0;
 	while (dc < dn || yc < yn) {
 		double t = (dc < dn && (yc == yn || d[dc] < y[yc])) ? d[dc] : y[yc];
 		long long de=0, ye=0;
@@ -27,13 +27,14 @@ AUC getAUC(dvec d, dvec y) {
 		auc2 += de * l * 2 + de * ye;
 		// QUIRK 10: aucmax2 is an integer, such that this is truncated
 		aucmax2 = (long long)((double)aucmax2 + t * ye * (l * 2 + ye));
+		aucmax += t * ye * (l * 2 + ye);
 		cum += t * ye;
 		e114 += de * l * 4 + de * ye;
 		e104 += de * (l * (l-1) * 2 + ye * (ye-1) / 2 + l * ye * 2);
 		e014 += ye * (g * (g-1) * 2 + de * (de-1) / 2 + g * de * 2);
 	}
 	out.auc = auc2 / ((double)(dn * yn) * 2.0);
-	out.max = aucmax2 / (cum * yn * 2.0);
+	out.max = (fix[10] ? aucmax : aucmax2) / (cum * yn * 2.0);
 	if (dn == 1) {
 		out.sd = -1;
 	} else {
@@ -53,21 +54,21 @@ dvec permutationImportance(const Data &d, const std::vector<std::string> &lambda
 	size_t np = d.npres();
 	size_t n = np + d.nback();
 	Predictor model(lambdas, d.names);
-	std::vector<std::vector<float>> x(n, std::vector<float>(nv));
+	std::vector<dvec> x(n, dvec(nv));
 	for (size_t j=0; j<nv; j++) {
 		for (size_t i=0; i<n; i++) {
-			x[i][j] = (float)((i < np) ? d.presence[j][i] : d.background[j][i-np]);
+			x[i][j] = (i < np) ? d.presence[j][i] : d.background[j][i-np];
 		}
 	}
 	auto auc = [&](int var, const std::vector<int> &perm) {
 		dvec p, b;
-		std::vector<float> row;
+		dvec row;
 		for (size_t i=0; i<n; i++) {
 			row = x[i];
 			if (var >= 0) row[var] = x[perm[i]][var];
 			(i < np ? p : b).push_back(model.predict(row, opt));
 		}
-		return getAUC(p, b).auc;
+		return getAUC(p, b, opt.fix).auc;
 	};
 
 	JavaRandom rng(11111);
@@ -101,12 +102,13 @@ static double exactBinomial(int success, int n, double p) {
 }
 
 // Marsaglia, https://www.jstatsoft.org/v11/i04
-static double cPhi(double x) {
+static double cPhi(double x, bool fix) {
 	static const double R[] = {1.25331413731550025, .421369229288054473, .236652382913560671,
 		.162377660896867462, .123131963257932296, .0990285964717319214,
 		.0827662865013691773, .0710695805388521071, .0622586659950261958};
 	int j = (int)(.5 * (std::fabs(x) + 1));
-	if (j >= 9) return 0; // QUIRK 12: also for x < -17, where it should be 1
+	// QUIRK 12: 0 is not correct for x < -17
+	if (j >= 9) return (fix && x < 0) ? 1 : 0;
 	double pwr=1, a=R[j], z=2*j, b=a*z-1, h=std::fabs(x)-z, s=a+h*b, t=a, q=h*h;
 	for (int i=2; s!=t; i+=2) {
 		a = (a + z*b) / i;
@@ -119,20 +121,23 @@ static double cPhi(double x) {
 	return (x >= 0) ? s : 1 - s;
 }
 
-static double normalBinomial(int n, double p, double rate) {
+static double normalBinomial(int n, double p, double rate, bool fix) {
 	double mean = n * p;
 	double sd = std::sqrt(n * p * (1-p));
 	if (sd == 0) return (n > 0 && p != rate) ? 0 : 1;
-	return cPhi((n * rate - mean) / sd);
+	return cPhi((n * rate - mean) / sd, fix);
 }
 
 
 // i is the number of values in raw that are smaller than x, or -1 if unknown
-static double interpolateCum(double x, long i, const dvec &raw, const dvec &cum) {
+static double interpolateCum(double x, long i, const dvec &raw, const dvec &cum, bool ties) {
 	long n = (long)raw.size();
 	if (i == -1) i = std::upper_bound(raw.begin(), raw.end(), x) - raw.begin();
 	// QUIRK 19: if x occurs more than once, only the first one is included
-	if (i < n && raw[i] == x) return cum[i];
+	if (i < n && raw[i] == x) {
+		while (ties && i+1 < n && raw[i+1] == x) i++;
+		return cum[i];
+	}
 	if (i == 0) return 0;
 	if (i == n) return cum[n-1];
 	return cum[i-1] + (x - raw[i-1]) / (raw[i] - raw[i-1]) * (cum[i] - cum[i-1]);
@@ -153,7 +158,14 @@ static double interpolateTable(const dvec &raw, const dvec &cum, double t) {
 Evaluation evaluate(const Model &m, const Data &d, const Params &p) {
 
 	Evaluation out;
-	out.backgroundRaw = m.weights();
+	// QUIRK 16: whether a presence and a background record with the same data are considered
+	// to have the same prediction depends on rounding errors. Not if they are computed in the same way
+	if (p.fix[16]) {
+		out.backgroundRaw = m.pointDensity();
+		for (double &x : out.backgroundRaw) x /= m.densityNormalizer;
+	} else {
+		out.backgroundRaw = m.weights();
+	}
 	dvec weights = out.backgroundRaw;
 	std::sort(weights.begin(), weights.end());
 	size_t nw = weights.size();
@@ -213,7 +225,7 @@ Evaluation evaluate(const Model &m, const Data &d, const Params &p) {
 
 	// cumulative values for which a line is written. QUIRK 13: 0.75 was probably meant to be .075
 	dvec levels = {.000000001, .0000000025, .00000001, .000000025, .0000001, .00000025, .000001, .0000025,
-		.00001, .000025, .00005, .0001, .00025, .0005, .001, .0025, .005, .01, .025, .05, 0.75, .1, .2, .3, .4, .5,
+		.00001, .000025, .00005, .0001, .00025, .0005, .001, .0025, .005, .01, .025, .05, p.fix[13] ? .075 : 0.75, .1, .2, .3, .4, .5,
 		.6, .7, .8, .9, 1, 1.1, 1.2, 1.3, 1.4, 1.5, 1.75};
 	for (int i=8; i<=400; i++) levels.push_back(i / 4.0);
 	std::sort(levels.begin(), levels.end());
@@ -232,14 +244,12 @@ Evaluation evaluate(const Model &m, const Data &d, const Params &p) {
 		return (j < nw) ? 0 : (j < nw + train.size()) ? 1 : 2;
 	};
 
-	// QUIRK 16: whether a presence and a background record with the same data are considered
-	// to have the same prediction depends on rounding errors
 	for (size_t i=0; i<n; i++) {
 		double w = all[idx[i]];
 		double area = 1.0 - count[0] / (double)nw;
 		double trainom = count[1] / (double)train.size();
 		double testom = hastest ? count[2] / (double)test.size() : 0;
-		double cumulative = interpolateCum(w, (long)count[0], weights, cweights);
+		double cumulative = interpolateCum(w, (long)count[0], weights, cweights, p.fix[19]);
 		double prob = m.occurrenceProbability(w);
 
 		auto record = [&](Threshold &t, double val, bool init) {
@@ -289,13 +299,13 @@ Evaluation evaluate(const Model &m, const Data &d, const Params &p) {
 		if (j < 3) th[j].cumulative = fixed[j];
 		if (hastest && th[j].threshold != -1) {
 			double rate = 1 - th[j].testomission;
-			th[j].binomial = (ntest > 25) ? normalBinomial(ntest, th[j].area, rate) :
+			th[j].binomial = (ntest > 25) ? normalBinomial(ntest, th[j].area, rate, p.fix[12]) :
 				exactBinomial((int)std::floor(rate * ntest + 0.5), ntest, th[j].area);
 		}
 	}
 	for (double x : out.presenceRaw) out.presenceCumulative.push_back(interpolateTable(rawTable, cumTable, x));
 	for (double x : out.testRaw) out.testCumulative.push_back(interpolateTable(rawTable, cumTable, x));
-	for (double x : out.backgroundRaw) out.backgroundCumulative.push_back(interpolateCum(x, -1, weights, cweights));
+	for (double x : out.backgroundRaw) out.backgroundCumulative.push_back(interpolateCum(x, -1, weights, cweights, p.fix[19]));
 	return out;
 }
 

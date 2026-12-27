@@ -13,9 +13,9 @@ Authors@R: c(
 	person("Robert J.", "Hijmans", role = c("cre", "aut"),  
 			email = "r.hijmans@gmail.com", comment = c(ORCID = "0000-0001-5872-2872")),
 	person("Steven", "Phillips", role = c("aut", "cph")),
+    person(c("A.", "Márcia"), "Barbosa", role="ctb", comment=c(ORCID="0000-0001-8972-7713")), 	
 	person("Miro", "Dudík", role = "cph"),
 	person("Rob", "Schapire", role = "cph"),
-    person(c("A.", "Márcia"), "Barbosa", role="ctb", comment=c(ORCID="0000-0001-8972-7713")), 	
 	person("Chris", "Brunsdon", role = "ctb"),
     person("Barry", "Rowlingson", role="ctb", comment=c(ORCID="0000-0002-8586-6625")))
 Maintainer: Robert J. Hijmans <r.hijmans@gmail.com> 

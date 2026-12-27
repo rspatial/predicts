@@ -26,7 +26,6 @@ expect_equal(pr2$f_w[2], mean(predict(g, x)))
 expect_error(partialResponse2(g, d, "a", "f", "z"))
 
 
-if (!isTRUE(suppressWarnings(MaxEnt(silent=TRUE)))) exit_file("MaxEnt is not available")
 
 p <- rep(1:0, c(30, 200))
 d <- data.frame(a=c(rnorm(30, 2), rnorm(200)), b=rnorm(230), f=factor(rep_len(c("u", "v", "w"), 230)))

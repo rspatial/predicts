@@ -89,17 +89,18 @@ Predictor::Predictor(const std::vector<std::string> &lambdas, const std::vector<
 }
 
 
-float Predictor::base(const std::vector<float> &x, size_t v, bool clamp) const {
-	float val = x[v];
+double Predictor::base(const std::vector<double> &x, size_t v, bool clamp, bool single) const {
+	double val = x[v];
 	if (!clamp) return val;
 	const Range &r = ranges[rangeIndex[v]];
-	if (val < r.min) return (float) r.min;
-	if (val > r.max) return (float) r.max;
+	if (val < r.min) return single ? (float) r.min : r.min;
+	if (val > r.max) return single ? (float) r.max : r.max;
 	return val;
 }
 
 
-double Predictor::predict1(const std::vector<float> &x, const PredictOptions &opt, bool clamp) const {
+double Predictor::predict1(const std::vector<double> &x, const PredictOptions &opt, bool clamp) const {
+	bool single = !opt.fix[6];
 	double sum = 0;
 	for (const Term &t : terms) {
 		double v = 0;
@@ -107,7 +108,7 @@ double Predictor::predict1(const std::vector<float> &x, const PredictOptions &op
 			v = (x[t.v1] == t.value) ? 1 : 0;
 		} else if (t.type == THRESHOLD) {
 			// QUIRK 4: this is ">" when fitting the model
-			v = (x[t.v1] >= t.value) ? 1 : 0;
+			v = (x[t.v1] > t.value || (x[t.v1] == t.value && !opt.fix[4])) ? 1 : 0;
 		} else if (t.type == HINGE) {
 			double d = t.reverse ? -x[t.v1] : x[t.v1];
 			v = (d <= t.min) ? 0.0 : (d - t.min) / (t.max - t.min);
@@ -116,10 +117,10 @@ double Predictor::predict1(const std::vector<float> &x, const PredictOptions &op
 			if (t.type == LINEAR) {
 				v = x[t.v1];
 			} else if (t.type == SQUARE) {
-				v = base(x, t.v1, clamp && t.clamp1);
+				v = base(x, t.v1, clamp && t.clamp1, single);
 				v = v * v;
 			} else {
-				v = (double)base(x, t.v1, clamp && t.clamp1) * (double)base(x, t.v2, clamp && t.clamp2);
+				v = base(x, t.v1, clamp && t.clamp1, single) * base(x, t.v2, clamp && t.clamp2, single);
 			}
 			v = (v - t.min) / (t.max - t.min);
 			if (clamp) {
@@ -146,7 +147,11 @@ double Predictor::predict1(const std::vector<float> &x, const PredictOptions &op
 
 
 // QUIRK 6: the environmental data and the predictions are single precision
-double Predictor::predict(const std::vector<float> &x, const PredictOptions &opt) const {
+double Predictor::predict(std::vector<double> x, const PredictOptions &opt) const {
+	bool single = !opt.fix[6];
+	if (single) {
+		for (double &d : x) d = (float) d;
+	}
 	double pred = predict1(x, opt, opt.doclamp);
 	double noclamp = pred;
 	if (opt.doclamp && (opt.minclamping || opt.fade)) noclamp = predict1(x, opt, false);
@@ -164,7 +169,7 @@ double Predictor::predict(const std::vector<float> &x, const PredictOptions &opt
 		pred -= std::fabs(clamped - noclamp);
 		if (pred < 0 && !opt.exponent) pred = 0;
 	}
-	return (float) pred;
+	return single ? (float) pred : pred;
 }
 
 }

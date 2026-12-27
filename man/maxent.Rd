@@ -19,14 +19,17 @@ Build a "maxent" (Maximum Entropy) species distribution model. The function uses
 
 Background points are sampled randomly from the cells that are not \code{NA} in the first predictor variable, unless background points are specified with argument \code{a}. 
 
-This function uses the MaxEnt species distribution model software by Phillips, Dudik and Schapire available \href{https://biodiversityinformatics.amnh.org/open_source/maxent/}{here}. That is a Java program, and you need the "rJava" package to use it. With \code{java=FALSE} a C++ translation of that software (version 3.4.4) is used instead. In that case Java is not needed.
+This function uses a C++ translation of the MaxEnt species distribution model software (version 3.4.4) by Phillips, Dudik and Schapire available \href{https://biodiversityinformatics.amnh.org/open_source/maxent/}{here}, with some corrections. With \code{java=TRUE} the original software is used. That is a Java program, and you need the "rJava" package to use it.
+
+The Java software was always used before version 0.2-3 of this package. Use \code{java=TRUE} to get the same results as with these older versions.
 }
 
 \usage{
 \S4method{MaxEnt}{SpatRaster,ANY}(x, p, a=NULL, removeDuplicates=TRUE, nbg=10000, 
-		biasfile=NULL, args=NULL, path=NULL, java=TRUE, ...)
+		biasfile=NULL, args=NULL, path=NULL, java=FALSE, fix=TRUE, ...)
 
-\S4method{MaxEnt}{data.frame,numeric}(x, p, args=NULL, path=NULL, silent=FALSE, java=TRUE, ...)
+\S4method{MaxEnt}{data.frame,numeric}(x, p, args=NULL, path=NULL, silent=FALSE, java=FALSE, 
+		fix=TRUE, ...)
 
 \S4method{MaxEnt}{missing,missing}(x, p, silent=FALSE, ...)
 }
@@ -52,7 +55,9 @@ If \code{x} is a data.frame, \code{p} should be a vector with a length equal to 
 
 \item{silent}{Boolean. If \code{TRUE} a message is printed}
 
-\item{java}{logical. If \code{TRUE} the original Java software is used. If \code{FALSE} the C++ version is used. See Details}
+\item{java}{logical. If \code{FALSE} the C++ version is used. If \code{TRUE} the original Java software is used. See Details}
+
+\item{fix}{logical or numeric. If \code{TRUE}, mistakes in the Java software are corrected in the C++ version, and the model runs until it has converged. If \code{FALSE}, the C++ version does the same as the Java version, including these mistakes. Ignored if \code{java=TRUE}. You can also use the numbers of the corrections to make. See Details}
 
 \item{...}{Additional arguments}
 }
@@ -60,17 +65,40 @@ If \code{x} is a data.frame, \code{p} should be a vector with a length equal to 
 
 
 \details{
-The C++ version (\code{java=FALSE}) follows the same steps as the Java version, and the predictions are the same, except for very small rounding differences. The exception is in the results that depend on a threshold (such as the "area" and "omission" values). These can be a bit different because they are sensitive to rounding. The report that is shown in a browser is simpler. 
+With \code{fix=FALSE} the C++ version follows the same steps as the Java version, and the predictions are the same, except for very small rounding differences. The exception is in the results that depend on a threshold (such as the "area" and "omission" values). These can be a bit different because they are sensitive to rounding. The report that is shown in a browser is simpler. 
 
-Some of the \code{args} for special cases are not supported by the C++ version, and give an error. With \code{args="randomseed"}, or with bootstrap or subsample replicates, you can use \code{\link{set.seed}} to get reproducible results with the C++ version. 
+Some of the \code{args} for special cases are not supported by the C++ version, and give an error. You can use these with \code{java=TRUE}. With \code{args="randomseed"}, or with bootstrap or subsample replicates, you can use \code{\link{set.seed}} to get reproducible results with the C++ version. 
 
-\code{\link[predicts]{predict}} uses the version that was used to fit the model.
+\code{\link[predicts]{predict}} uses the version that was used to fit the model, and the same corrections.
+
+With \code{fix=TRUE} these corrections are made in the C++ version:
+\tabular{rl}{
+\strong{1} \tab the step for features that are not yet used (this changes the predictions a little)\cr
+\strong{2} \tab continue until the model has converged: up to 10000 iterations and a convergence threshold of 0.000001, unless these are set with \code{args}\cr
+\strong{4} \tab threshold features are the same in model fitting and prediction\cr
+\strong{5} \tab a value of zero does not affect the number of hinge and threshold features\cr
+\strong{6} \tab predictions have double precision\cr
+\strong{9} \tab a linear predictor of -1 is not considered to be missing\cr
+\strong{10} \tab the maximum possible AUC is not truncated\cr
+\strong{12} \tab the binomial probabilities are 1, and not 0, if the omission is very high\cr
+\strong{13} \tab the cumulative level .075 (not 0.75) in the omission table\cr
+\strong{14} \tab the results are not rounded\cr
+\strong{16}, \strong{19} \tab thresholds are not affected by rounding errors, and ties are treated consistently\cr
+\strong{17} \tab "extrapolate", "minclamping" and "fadebyclamping" can be used in \code{predict}\cr
+\strong{18} \tab "outputformat=cumulative" can be used in \code{predict}\cr
+}
+
+These changes are only made if you ask for them by number, for example with \code{fix=c(1,8)}:
+\tabular{rl}{
+\strong{3} \tab use all features that can be updated to select the next feature to change\cr
+\strong{8} \tab add presence records with the same values to the background only once\cr
+}
 }
 
 \value{
 An object of class 'MaxEnt_model'. Or a 'MaxEnt_model_replicates' object if you use 'replicates=' as part of the \code{args} argument. 
 
-If the function is run without any arguments a boolean value is returned (\code{TRUE} if MaxEnt.jar was found).
+If the function is run without any arguments a boolean value is returned (\code{TRUE} if the Java version of MaxEnt can be used).
 }
 
 \seealso{
@@ -90,7 +118,7 @@ Jane Elith, Steven J. Phillips, Trevor Hastie, Miroslav Dudik, Yung En Chee, Col
 
 \examples{
 
-# test the MaxEnt version 
+# is the Java version available? (it is only used with java=TRUE)
 MaxEnt()
 
 \donttest{
@@ -114,8 +142,8 @@ me <- MaxEnt(preds, occtrain)
 # see the MaxEnt results in a browser:
 me
 
-# use the C++ version
-mc <- MaxEnt(preds, occtrain, java=FALSE)
+# without corrections; the same as the Java version
+mq <- MaxEnt(preds, occtrain, fix=FALSE)
 
 # use "args"
 me2 <- MaxEnt(preds, occtrain, args=c("-J", "-P"))

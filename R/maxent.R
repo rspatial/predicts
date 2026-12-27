@@ -11,7 +11,9 @@ setClass("MaxEnt_model",
 		path = "character",
 		html = "character",
 		levels = "list",
-		java = "logical"
+		java = "logical",
+		fix = "integer",
+		cumulative = "matrix"
 	),	
 	prototype (	
 		lambdas = as.vector(NA),
@@ -19,7 +21,9 @@ setClass("MaxEnt_model",
 		path = "",
 		html = "",
 		levels = list(),
-		java = TRUE
+		java = TRUE,
+		fix = integer(0),
+		cumulative = matrix(0, 0, 2)
 	),
 )
 
@@ -156,7 +160,7 @@ setMethod("MaxEnt", signature(x="missing", p="missing"),
 
 #factors=NULL, 
 setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"), 
-	function(x, p, a=NULL, removeDuplicates=TRUE, nbg=10000, biasfile=NULL, args=NULL, path=NULL, java=TRUE, ...) {
+	function(x, p, a=NULL, removeDuplicates=TRUE, nbg=10000, biasfile=NULL, args=NULL, path=NULL, java=FALSE, fix=TRUE, ...) {
 
 		dots <- list(...)
 		if (!is.null(dots$args)) { #redundant with <data.frame> method check but nice to catch early
@@ -239,7 +243,7 @@ setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"),
 #		}
 		
 		p <- c(rep(1, nrow(pv)), rep(0, nrow(av)))
-		MaxEnt(v, p, path=path, args=args, java=java, ...)	
+		MaxEnt(v, p, path=path, args=args, java=java, fix=fix, ...)	
 	}
 )
 
@@ -276,9 +280,16 @@ setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"),
 
 
 setMethod("MaxEnt", signature(x="data.frame", p="numeric"), 
-	function(x, p, args=NULL, path=NULL, silent=FALSE, java=TRUE, ...) {
+	function(x, p, args=NULL, path=NULL, silent=FALSE, java=FALSE, fix=TRUE, ...) {
 	
-		if (java) stopifnot(MaxEnt(silent=TRUE))
+		if (java) {
+			if (!MaxEnt(silent=TRUE)) {
+				stop("cannot use the Java version of MaxEnt. Is Java installed, and the 'rJava' package?")
+			}
+			# only for the C++ version
+			fix <- FALSE
+		}
+		fix <- .mx_get_fix(fix)
 
 		x <- cbind(p, x)
 		x <- stats::na.omit(x)
@@ -301,6 +312,7 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 
 		me <- new("MaxEnt_model")
 		me@java <- java
+		me@fix <- fix
 
 		me@presence <- x[p==1, ,drop=FALSE]
 		me@absence <- x[p==0, ,drop=FALSE]
@@ -344,13 +356,14 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 				stop(paste0("args not understood:\n", str))
 			}
 		} else {
-			replicates <- .mx_fit(pv, av, factors, args, dirout)
+			raw2cum <- .mx_fit(pv, av, factors, args, dirout, fix)
+			replicates <- length(raw2cum)
 		}
 
 		if (replicates > 1) {
 		
 			mer <- new("MaxEnt_model_replicates")
-			d <- t(utils::read.csv(file.path(dirout, "maxentResults.csv")))
+			d <- t(utils::read.csv(file.path(dirout, "maxentResults.csv"), colClasses="character"))
 			d1 <- d[1,]
 			d <- d[-1, ,drop=FALSE]
 			d[d=="na"] <- NA
@@ -365,6 +378,7 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 				mex@lambdas <- unlist( readLines( file.path(dirout, paste0("species_", i, ".lambdas") ) ))
 					
 				mex@html <- .maxent_html(dirout, paste0("species_", i, ".html"), paste0("maxent_", i, ".html"), java)
+				if (!java) mex@cumulative <- raw2cum[[i+1]]
 				mer@models[[i+1]] <- mex
 				mer@models[[i+1]]@results <- dd[, i+1, drop=FALSE]				
 			}
@@ -378,12 +392,13 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 				stop(.maxentFailedMsg(dirout), call.=FALSE)
 			}
 			me@lambdas <- unlist( readLines( flambdas ) )
-			d <- t(utils::read.csv(file.path(dirout, "maxentResults.csv") ))
+			d <- t(utils::read.csv(file.path(dirout, "maxentResults.csv"), colClasses="character"))
 			d <- d[-1, ,drop=FALSE]
 			d[d=="na"] <- NA
 			dd <- matrix(as.numeric(d))
 			rownames(dd) <- rownames(d)
 			me@results <- dd
+			if (!java) me@cumulative <- raw2cum[[1]]
 			
 			me@html <- .maxent_html(dirout, "species.html", "maxent.html", java)
 		}
@@ -454,6 +469,12 @@ setMethod("predict", signature(object="MaxEnt_model_replicates"),
 }
 
 
+# the quirks that were fixed in the C++ version
+.maxent_fix <- function(object) {
+	if (methods::.hasSlot(object, "fix")) object@fix else integer(0)
+}
+
+
 .maxent_predict <- function(object, mxe, args, x) {
 	lambdas <- paste(object@lambdas, collapse='\n')
 	variables <- colnames(object@presence)
@@ -483,7 +504,7 @@ setMethod("predict", signature(object="MaxEnt_model_replicates"),
 			p <- rJava::.jcall(mxe, "[D", "predict", lambdas, rJava::.jarray(colnames(x)), rJava::.jarray(x, dispatch=TRUE), args)
 			p[p < -9999] <- NA
 		} else {
-			p <- .maxent_predict_cpp(object@lambdas, x, colnames(x), args)
+			p <- .mx_predict(object@lambdas, x, args, if (args$cumulative) object@cumulative)
 		}
 		out[ok] <- p
 	}
@@ -509,7 +530,7 @@ setMethod("predict", signature(object="MaxEnt_model"),
 			}
 		} else {
 			mxe <- NULL
-			args <- .mx_predict_args(args)
+			args <- .mx_predict_args(args, .maxent_fix(object))
 		}
 
 		if (!inherits(x, "SpatRaster")) {

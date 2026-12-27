@@ -3,6 +3,28 @@
 # The exception is the html report, which is simpler.
 
 
+# The translation has the same quirks as the Java software; see maxent_quirks.md for the numbers.
+# These are fixed with MaxEnt(fix=TRUE), the default. Change this line to change that selection
+.mx_fixes <- c(1L, 2L, 4L, 5L, 6L, 9L, 10L, 12L, 13L, 14L, 16L, 17L, 18L, 19L)
+# These are matters of choice. They are only fixed if they are asked for, for example with fix=c(1, 8)
+.mx_fixes_optional <- c(3L, 8L)
+
+
+# the numbers of the quirks to fix
+.mx_get_fix <- function(fix) {
+	if (is.logical(fix) && length(fix) == 1 && !is.na(fix)) {
+		if (fix) return(.mx_fixes)
+		return(integer(0))
+	}
+	if (!is.numeric(fix)) stop("'fix' must be TRUE, FALSE or a vector of numbers", call.=FALSE)
+	ok <- sort(c(.mx_fixes, .mx_fixes_optional))
+	if (!all(fix %in% ok)) {
+		stop("'fix' can only have these numbers: ", paste(ok, collapse=", "), call.=FALSE)
+	}
+	sort(unique(as.integer(fix)))
+}
+
+
 # The parameters of the Java software: name, one letter flag, type (boolean, integer, double, string),
 # default value, allowed values, and status: supported, ignored (without effect in R) or not supported (x)
 .mx_parameters <- matrix(c(
@@ -125,9 +147,10 @@
 	defaults <- par
 	toggles <- list(togglelayertype=NULL, togglelayerselected=NULL, togglespeciesselected=NULL)
 	featurebeta <- numeric(0)
-	bad <- NULL
+	bad <- given <- NULL
 
 	set <- function(key, value) {
+		given <<- c(given, key)
 		if (key %in% names(toggles)) {
 			toggles[[key]] <<- c(toggles[[key]], value)
 			return(TRUE)
@@ -191,24 +214,31 @@
 	changed <- c(changed, names(toggles)[lengths(toggles) > 0])
 	no <- changed[changed %in% nms[tab[, "status"] == "x"]]
 	if (length(no) > 0) {
-		stop("not supported with java=FALSE: ", paste(no, collapse=", "), call.=FALSE)
+		stop("only supported with java=TRUE: ", paste(no, collapse=", "), call.=FALSE)
 	}
 	par$featurebeta <- featurebeta
 	par$exponent <- FALSE
 	par$layertype <- toggles$togglelayertype
 	par$layerselected <- toggles$togglelayerselected
+	par$given <- given
 	par$changed <- par[setdiff(changed, names(toggles))]
 	par
 }
 
 
-.mx_predict_args <- function(args) {
+.mx_predict_args <- function(args, fix) {
 	par <- .mx_args(args)
+	par$fix <- fix
 	# QUIRK 18
-	if (par$outputformat == "cumulative") {
-		stop("predict does not support 'outputformat=cumulative'", call.=FALSE)
+	par$cumulative <- par$outputformat == "cumulative"
+	if (par$cumulative) {
+		if (!(18 %in% fix)) {
+			stop("predict does not support 'outputformat=cumulative' for this model. See argument 'fix' in ?MaxEnt", call.=FALSE)
+		}
+		par$outputformat <- "raw"
 	}
-	# QUIRK 17: remove this to make these arguments work
+	# QUIRK 17
+	if (17 %in% fix) return(par)
 	i <- names(par$changed) %in% c("extrapolate", "minclamping", "fadebyclamping")
 	if (any(i)) {
 		warning("these arguments have no effect: ", paste(names(par$changed)[i], collapse=", "), call.=FALSE)
@@ -227,6 +257,16 @@
 		out[j] <- !out[j]
 	}
 	out
+}
+
+
+# "raw2cum" has the raw and cumulative values for the background
+.mx_predict <- function(lambdas, x, par, raw2cum) {
+	p <- .maxent_predict_cpp(lambdas, x, colnames(x), par)
+	if (par$cumulative) {
+		p <- stats::approx(c(0, raw2cum[,1]), c(0, raw2cum[,2]), p, rule=2, ties=max)$y
+	}
+	p
 }
 
 
@@ -254,10 +294,18 @@
 
 
 # "pv" and "av" have the values for the presence and background locations, "factors" the names of the
-# categorical variables. Writes the output files to "path" and returns the number of replicates
-.mx_fit <- function(pv, av, factors, args, path) {
+# categorical variables. "fix" the numbers of the quirks
+# to fix. Writes the output files to "path" and returns, for each replicate, the raw and cumulative values
+# for the background (these are only computed if they are needed for predict)
+.mx_fit <- function(pv, av, factors, args, path, fix) {
 
 	par <- .mx_args(args)
+	par$fix <- fix
+	# QUIRK 2: continue until the model has converged, unless the user set these values
+	if (2 %in% fix) {
+		if (!("maximumiterations" %in% par$given)) par$maximumiterations <- 10000L
+		if (!("convergencethreshold" %in% par$given)) par$convergencethreshold <- 0.000001
+	}
 
 	# as in Java, variables are sorted by name
 	vars <- sort(colnames(pv), method="radix")
@@ -309,7 +357,7 @@
 	}
 	hastest <- (reps > 1 && type == "crossvalidate") || par$randomtestpoints > 0
 
-	results <- curves <- vector("list", reps)
+	results <- curves <- raw2cum <- vector("list", reps)
 	for (i in 1:reps) {
 		s <- splits[[i]]
 		if (length(s$train) == 0) stop("there are no training records", call.=FALSE)
@@ -325,6 +373,7 @@
 		html <- if (reps > 1) paste0("maxent_", i-1, ".html") else "maxent.html"
 		.mx_report(m, name, file.path(path, html), par, nrow(trn), nrow(tst), curves[[i]])
 		results[[i]] <- m$results
+		raw2cum[[i]] <- m$raw2cum
 	}
 
 	nms <- c("Species", m$names)
@@ -336,7 +385,7 @@
 			x <- suppressWarnings(as.numeric(x))
 			total <- 0
 			for (v in x) total <- total + v
-			if (is.na(total)) "" else sprintf("%.4f", total / reps)
+			if (is.na(total)) "" else if (14 %in% fix) format(total / reps, digits=15) else sprintf("%.4f", total / reps)
 		})
 		.mx_report_replicates(results[, -1], m$names, vars, file.path(path, "maxent.html"), par, curves)
 		results <- rbind(results, c("species (average)", avg))
@@ -346,7 +395,7 @@
 	i <- grepl(",", nms)
 	nms[i] <- paste0("\"", nms[i], "\"")
 	writeLines(c(paste(nms, collapse=","), apply(results, 1, paste, collapse=",")), file.path(path, "maxentResults.csv"))
-	reps
+	raw2cum
 }
 
 
@@ -498,6 +547,7 @@
 
 .mx_settings <- function(par) {
 	x <- par$changed
+	if (length(par$fix) > 0) x$fix <- paste(par$fix, collapse=", ")
 	if (length(x) == 0) return("<p>All settings had their default value.</p>")
 	.mx_table(data.frame(setting=names(x), value=sapply(x, as.character)))
 }

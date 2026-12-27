@@ -19,6 +19,13 @@ static std::vector<dvec> get_columns(const Rcpp::NumericMatrix &x) {
 	return out;
 }
 
+static Fix get_fix(Rcpp::List p) {
+	Fix out;
+	Rcpp::IntegerVector f = p["fix"];
+	for (int i : f) out.add(i);
+	return out;
+}
+
 static Params get_params(Rcpp::List p) {
 	Params out;
 	out.linear = Rcpp::as<bool>(p["linear"]);
@@ -44,6 +51,7 @@ static Params get_params(Rcpp::List p) {
 	out.beta_categorical = Rcpp::as<double>(p["beta_categorical"]);
 	out.beta_lqp = Rcpp::as<double>(p["beta_lqp"]);
 	out.beta_hinge = Rcpp::as<double>(p["beta_hinge"]);
+	out.fix = get_fix(p);
 	Rcpp::NumericVector fb = p["featurebeta"];
 	if (fb.size() > 0) {
 		std::vector<std::string> nms = Rcpp::as<std::vector<std::string>>(fb.names());
@@ -62,6 +70,7 @@ static PredictOptions get_options(Rcpp::List p) {
 	out.fade = Rcpp::as<bool>(p["fadebyclamping"]);
 	out.exponent = Rcpp::as<bool>(p["exponent"]);
 	out.prevalence = Rcpp::as<double>(p["defaultprevalence"]);
+	out.fix = get_fix(p);
 	return out;
 }
 
@@ -69,12 +78,14 @@ static PredictOptions get_options(Rcpp::List p) {
 // the values that go in the "maxentResults.csv" file
 struct Results {
 	std::vector<std::string> names, values;
+	bool round = true;
+	// QUIRK 14: results are rounded to four decimals
+	std::string format(double value) const { return round ? format_fixed(value, 4) : to_string_java(value); }
 	void add(const std::string &name, const std::string &value) {
 		names.push_back(name);
 		values.push_back(value);
 	}
-	// QUIRK 14: results are rounded to four decimals
-	void add(const std::string &name, double value) { add(name, std::isfinite(value) ? format_fixed(value, 4) : "na"); }
+	void add(const std::string &name, double value) { add(name, std::isfinite(value) ? format(value) : "na"); }
 	void addint(const std::string &name, size_t value) { add(name, std::to_string(value)); }
 };
 
@@ -101,19 +112,22 @@ Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix backgrou
 
 	size_t nv = d.nvar();
 	dvec back = m.pointDensity();
-	AUC trainauc = getAUC(m.sampleDensity(false), back);
+	AUC trainauc = getAUC(m.sampleDensity(false), back, p.fix);
 	AUC testauc;
 	double testgain = 0;
 	if (hastest) {
-		testauc = getAUC(m.sampleDensity(true), back);
+		testauc = getAUC(m.sampleDensity(true), back, p.fix);
 		testgain = m.testGain();
 	}
 	Evaluation ev = evaluate(m, d, p);
 	dvec contribution = m.contributions();
 	// QUIRK 15: always with the default output format
-	dvec importance = permutationImportance(d, lambdas, PredictOptions(), check_interrupt);
+	PredictOptions opt;
+	opt.fix = p.fix;
+	dvec importance = permutationImportance(d, lambdas, opt, check_interrupt);
 
 	Results r;
+	r.round = !p.fix[14];
 	r.addint("#Training samples", d.npres());
 	r.add("Regularized training gain", m.gain);
 	r.add("Unregularized training gain", m.unregularizedGain);
@@ -147,7 +161,7 @@ Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix backgrou
 					jackknife(i, only) = mj.gain;
 					if (hastest) {
 						jackknife(i, 2+only) = mj.testGain();
-						jackknife(i, 4+only) = getAUC(mj.sampleDensity(true), mj.pointDensity()).auc;
+						jackknife(i, 4+only) = getAUC(mj.sampleDensity(true), mj.pointDensity(), p.fix).auc;
 					}
 				} catch (const no_features &) {
 					// for example, a single variable with only product features
@@ -167,7 +181,7 @@ Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix backgrou
 	std::string transform = p.logistic ? "Logistic" : "Cloglog";
 	for (const Threshold &t : ev.thresholds) {
 		bool ok = t.threshold != -1;
-		auto add = [&](const std::string &name, double value) { r.add(t.name + " " + name, ok ? format_fixed(value, 4) : "na"); };
+		auto add = [&](const std::string &name, double value) { r.add(t.name + " " + name, ok ? r.format(value) : "na"); };
 		add("cumulative threshold", t.cumulative);
 		add(transform + " threshold", t.probability);
 		add("area", t.area);
@@ -182,6 +196,14 @@ Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix backgrou
 		for (double &x : v) x = m.occurrenceProbability(x);
 		return v;
 	};
+	Rcpp::NumericMatrix raw2cum(0, 2);
+	if (p.fix[18]) {
+		raw2cum = Rcpp::NumericMatrix((int)m.npoints, 2);
+		for (size_t i=0; i<m.npoints; i++) {
+			raw2cum(i, 0) = ev.backgroundRaw[i];
+			raw2cum(i, 1) = ev.backgroundCumulative[i];
+		}
+	}
 	ev.backgroundRaw.resize(d.nback());
 	ev.backgroundCumulative.resize(d.nback());
 
@@ -198,6 +220,7 @@ Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix backgrou
 		Rcpp::Named("cumulative") = ev.testCumulative, Rcpp::Named("probability") = probability(ev.testRaw));
 	out["background"] = Rcpp::DataFrame::create(Rcpp::Named("raw") = ev.backgroundRaw,
 		Rcpp::Named("cumulative") = ev.backgroundCumulative, Rcpp::Named("probability") = probability(ev.backgroundRaw));
+	out["raw2cum"] = raw2cum;
 	out["jackknife"] = jackknife;
 	out["featuretypes"] = m.featureTypes();
 	out["betas"] = Rcpp::NumericVector::create(Rcpp::Named("linear/quadratic/product") = m.beta_lqp,
@@ -216,10 +239,10 @@ Rcpp::NumericVector maxent_predict(std::vector<std::string> lambdas, Rcpp::Numer
 	PredictOptions opt = get_options(params);
 	int n = x.nrow(), nv = x.ncol();
 	Rcpp::NumericVector out(n);
-	std::vector<float> row(nv);
+	dvec row(nv);
 	for (int i=0; i<n; i++) {
 		if (i % 10000 == 0) check_interrupt();
-		for (int j=0; j<nv; j++) row[j] = (float)x(i, j);
+		for (int j=0; j<nv; j++) row[j] = x(i, j);
 		out[i] = m.predict(row, opt);
 	}
 	return out;

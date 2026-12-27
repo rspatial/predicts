@@ -62,7 +62,7 @@ double Generator::eval(double d, size_t i) const {
 }
 
 
-void Generator::initialize(double minDeviation) {
+void Generator::initialize(double minDeviation, bool skipZero) {
 
 	int np = (int)points.size();
 	int ns = (int)samples.size();
@@ -74,7 +74,11 @@ void Generator::initialize(double minDeviation) {
 	std::stable_sort(sorted.begin(), sorted.end(), [this](int a, int b) { return value(a) < value(b); });
 
 	double prec = std::numeric_limits<double>::infinity();
-	for (int i : sorted) prec = std::min(prec, precision(value(i)));
+	for (int i : sorted) {
+		// the precision of zero is zero
+		if (skipZero && value(i) == 0) continue;
+		prec = std::min(prec, precision(value(i)));
+	}
 
 	maxVal = value(sorted[nv-1]);
 	double lastVal = value(sorted[0]);
@@ -218,8 +222,11 @@ void Model::addPresences() {
 	for (size_t i=0; i<data.npres(); i++) {
 		double r = 0;
 		for (size_t j=0; j<nv; j++) r += rnd[j] * data.presence[j][i];
-		// QUIRK 8: presences are not compared with each other
-		if (par.addallsamples || !std::binary_search(hash.begin(), hash.end(), r)) added.push_back(i);
+		if (par.addallsamples || !std::binary_search(hash.begin(), hash.end(), r)) {
+			added.push_back(i);
+			// QUIRK 8: presences are not compared with each other
+			if (par.fix[8]) hash.insert(std::upper_bound(hash.begin(), hash.end(), r), r);
+		}
 	}
 	for (size_t j=0; j<nv; j++) {
 		for (size_t i : added) points[j].push_back(data.presence[j][i]);
@@ -387,7 +394,7 @@ void Model::makeFeatures() {
 			for (double &d : g->samples) d = -d;
 			for (double &d : g->test) d = -d;
 		}
-		g->initialize(minDeviation);
+		g->initialize(minDeviation, par.fix[5]);
 		generators.push_back(std::move(g));
 		nactive++;
 	};

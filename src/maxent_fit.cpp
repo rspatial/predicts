@@ -78,9 +78,14 @@ double Model::deriv(const Feature &f) const {
 	double b = f.sampleDeviation;
 	if (f.lambda > 0) return d + b;
 	if (f.lambda < 0) return d - b;
-	// QUIRK 1: this should be: if (d + b < 0) return d + b; if (d - b > 0) return d - b;
-	if (d + b > 0) return d + b;
-	if (d - b < 0) return d - b;
+	// QUIRK 1
+	if (par.fix[1]) {
+		if (d + b < 0) return d + b;
+		if (d - b > 0) return d - b;
+	} else {
+		if (d + b > 0) return d + b;
+		if (d - b < 0) return d - b;
+	}
 	return 0;
 }
 
@@ -220,7 +225,7 @@ std::vector<Feature*> Model::featuresToUpdate() const {
 	dvec bound(nf);
 	for (size_t j=0; j<nf; j++) {
 		Feature *f = features[j].get();
-		if (f->active && !f->generated && (iteration < f->lastChange + recentChange
+		if (f->active && !f->generated && (par.fix[3] || iteration < f->lastChange + recentChange
 				|| ((int)(j % updateCycle) == iteration % updateCycle))) {
 			out.push_back(f);
 			used[j] = true;
@@ -371,7 +376,7 @@ void Model::fit() {
 		if (iteration == 0) {
 			previousLoss = newLoss;
 		} else if (iteration % testFrequency == 0) {
-			// QUIRK 2: the loss is compared with that of 20 iterations ago
+			// QUIRK 2: the loss is compared with that of 20 iterations ago (see .mx_fit in R)
 			if (previousLoss - newLoss < par.convergence) break;
 			if (std::log((double)npoints) - newLoss > maxgain) break;
 			previousLoss = newLoss;
@@ -482,7 +487,7 @@ dvec Model::sampleDensity(bool test) const {
 	}
 	for (double &d : out) {
 		// QUIRK 9: -1 is used to indicate missing data
-		d = (d == -1) ? -1 : std::exp(d - linearPredictorNormalizer);
+		d = (d == -1 && !par.fix[9]) ? -1 : std::exp(d - linearPredictorNormalizer);
 	}
 	return out;
 }

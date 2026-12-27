@@ -22,10 +22,10 @@
 //   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 //   SOFTWARE.
 //
-// This is a faithful translation. It takes the same steps, in the same order, as the Java code,
-// because a model fit normally stops at the maximum number of iterations, before it has converged,
+// Without fixes, this is a faithful translation. It takes the same steps, in the same order, as the Java 
+// code, because a model fit normally stops at the maximum number of iterations, before it has converged,
 // such that the result depends on the steps taken. Comments with "QUIRK n" refer to the numbered
-// items in maxent_quirks.md
+// items in maxent_quirks.md. Some of these can be fixed, see "Fix" below.
 
 #ifndef PREDICTS_MAXENT_H
 #define PREDICTS_MAXENT_H
@@ -73,6 +73,16 @@ std::string format_scientific(double x, int digits);
 
 // ---- the data and the settings ----
 
+// The quirks to fix, by their number. The selection is made in R (.mx_fixes in maxent_cpp.R)
+class Fix {
+	public:
+		void add(int i) { if (i > 0 && i < size) fixed[i] = true; }
+		bool operator[](int i) const { return fixed[i]; }
+	private:
+		static const int size = 20;
+		bool fixed[size] = {false};
+};
+
 struct Data {
 	std::vector<std::string> names;
 	std::vector<bool> categorical;
@@ -92,6 +102,7 @@ struct Params {
 	double betamultiplier=1, convergence=0.00001, prevalence=0.5;
 	double beta_threshold=-1, beta_categorical=-1, beta_lqp=-1, beta_hinge=-1;
 	std::map<std::string, double> featurebeta;
+	Fix fix;
 };
 
 
@@ -129,7 +140,7 @@ struct Generator {
 	double maxVal=0;
 	double value(int i) const { return (i < 0) ? samples[-i-1] : points[i]; }
 	double eval(double d, size_t i) const;
-	void initialize(double minDeviation);
+	void initialize(double minDeviation, bool skipZero);
 	void updateExpectations(const dvec &density, double densityNormalizer);
 	std::unique_ptr<Feature> make(size_t i) const;
 };
@@ -205,12 +216,13 @@ struct PredictOptions {
 	Format format=CLOGLOG;
 	bool doclamp=true, extrapolate=true, minclamping=false, fade=false, exponent=false;
 	double prevalence=0.5;
+	Fix fix;
 };
 
 class Predictor {
 	public:
 		Predictor(const std::vector<std::string> &lambdas, const std::vector<std::string> &names);
-		double predict(const std::vector<float> &x, const PredictOptions &opt) const;
+		double predict(std::vector<double> x, const PredictOptions &opt) const;
 	private:
 		struct Term {
 			FeatureType type;
@@ -223,15 +235,15 @@ class Predictor {
 		std::vector<Range> ranges;
 		std::vector<int> rangeIndex;
 		double lpn=0, dn=1, entropy=-1;
-		float base(const std::vector<float> &x, size_t v, bool clamp) const;
-		double predict1(const std::vector<float> &x, const PredictOptions &opt, bool clamp) const;
+		double base(const std::vector<double> &x, size_t v, bool clamp, bool single) const;
+		double predict1(const std::vector<double> &x, const PredictOptions &opt, bool clamp) const;
 };
 
 
 // ---- model evaluation (parts of Runner, FeaturedSpace and PermutationImportance in Java) ----
 
 struct AUC { double auc=0, sd=0, max=0; };
-AUC getAUC(dvec presence, dvec background);
+AUC getAUC(dvec presence, dvec background, const Fix &fix);
 
 // the drop in AUC when the values of a variable are permuted, as a percentage
 dvec permutationImportance(const Data &d, const std::vector<std::string> &lambdas, const PredictOptions &opt, std::function<void()> interrupt);
