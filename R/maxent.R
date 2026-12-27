@@ -45,7 +45,15 @@ setClass("MaxEnt_model_replicates",
 .getMeVersion <- function(...) {}
 
 setMethod("MaxEnt", signature(x="missing", p="missing"), 
-	function(x, p, silent=FALSE, ...) {
+	function(x, p, silent=FALSE, java=FALSE, fix=TRUE, ...) {
+
+		if (!java) {
+			fix <- .mx_get_fix(fix)
+			if (!silent) {
+				message("This is the C++ version of MaxEnt 3.4.4", if (length(fix) > 0) ", with corrections")
+			}
+			return(invisible(TRUE))
+		}
 
 		if (is.null(getOption("predicts_rJavaLoaded"))) {
 			# to avoid trouble on macs
@@ -80,7 +88,7 @@ setMethod("MaxEnt", signature(x="missing", p="missing"),
 			v = getOption("predicts_maxent")
 		}
 		if (!silent) {
-			message(paste("This is MaxEnt version", v))
+			message(paste("This is the Java version of MaxEnt", v))
 		}
 		invisible(TRUE)
 	}
@@ -145,6 +153,68 @@ setMethod("MaxEnt", signature(x="missing", p="missing"),
 	path
 }
 
+
+.me_lower <- function(args) {
+	tolower(trimws(as.character(unlist(args))))
+}
+
+
+# The sampling bias must be supplied as data, not as a file name.
+.me_check_args <- function(args) {
+	args <- trimws(as.character(unlist(args)))
+	i <- grep("^-*biasfile", args, ignore.case=TRUE)
+	if (length(i) > 0) {
+		stop("'", args[i[1]], "' cannot be used in 'args'. Use argument 'biasfile' instead, with a SpatRaster.\nFor example: MaxEnt(x, p, biasfile=rast(\"bias.tif\"))", call.=FALSE)
+	}
+	i <- grep("^(factorbiasout|priordistribution|debiasaverages)=", args, ignore.case=TRUE)
+	i <- i[!(tolower(sub("^[^=]*=", "", args[i])) %in% c("true", "false"))]
+	if (length(i) > 0) {
+		key <- tolower(sub("=.*", "", args[i[1]]))
+		stop("'", args[i[1]], "' cannot be used in 'args'. Use argument 'biasfile' for the bias, with a SpatRaster.\nFor example: MaxEnt(x, p, biasfile=rast(\"bias.tif\"), args=\"", key, "\")", call.=FALSE)
+	}
+}
+
+
+# Is a boolean argument used?
+.me_has_arg <- function(args, name) {
+	args <- .me_lower(args)
+	i <- args[args %in% c(name, paste0(name, "=true"), paste0(name, "=false"), paste0(c("no", "dont"), name))]
+	length(i) > 0 && (utils::tail(i, 1) %in% c(name, paste0(name, "=true")))
+}
+
+
+# How to use the sampling bias. 0: to sample the background, 3: factor it out, 7: debias averages.
+.me_biastype <- function(args, java) {
+	args <- .me_lower(args)
+	type <- NULL
+	i <- grep("^biastype=", args)
+	if (length(i) > 0) {
+		type <- sub("^biastype=", "", utils::tail(args[i], 1))
+		if (!(type %in% c("0", "3", "7"))) stop("'biastype' must be 0, 3 or 7", call.=FALSE)
+	}
+	if (any(sapply(c("factorbiasout", "priordistribution", "biasisbayesianprior"), function(i) .me_has_arg(args, i)))) type <- c(type, 3)
+	if (.me_has_arg(args, "debiasaverages")) type <- c(type, 7)
+	type <- unique(as.integer(type))
+	if (length(type) > 1) stop("the bias can only be used in one way. See 'biasfile' in ?MaxEnt", call.=FALSE)
+	if (length(type) == 0) return(0L)
+	if (java && type > 0) {
+		stop("a sampling bias can only be factored out, or used to debias averages, with java=FALSE", call.=FALSE)
+	}
+	type
+}
+
+# Which records can be used? With "partial", presences can have some missing values
+.me_use <- function(x, partial) {
+	if (partial) rowSums(!is.na(x)) > 0 else stats::complete.cases(x)
+}
+
+
+.me_check_bias <- function(bias) {
+	if (!is.numeric(bias)) stop("the bias must be numeric", call.=FALSE)
+	if (any(bias <= 0, na.rm=TRUE)) stop("the bias must be positive", call.=FALSE)
+}
+
+
 .biasBackground <- function(x, nbg, biasfile, path) {
 	if (!inherits(biasfile, "SpatRaster")) {
 		stop("'biasfile' must be a SpatRaster")
@@ -162,12 +232,20 @@ setMethod("MaxEnt", signature(x="missing", p="missing"),
 setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"), 
 	function(x, p, a=NULL, removeDuplicates=TRUE, nbg=10000, biasfile=NULL, args=NULL, path=NULL, java=FALSE, fix=TRUE, ...) {
 
-		dots <- list(...)
-		if (!is.null(dots$args)) { #redundant with <data.frame> method check but nice to catch early
-			bi <- grep("^biasfile=", trimws(dots$args), ignore.case=TRUE)
-			if (length(bi) > 0) {
-				stop("args='biasfile=..' cannot be used here. Either use the 'biasfile' argument directly\nor supply a bias-weighted background via 'a'.", call.=FALSE)
+		.me_check_args(args)
+		biastype <- .me_biastype(args, java)
+		partial <- .me_has_arg(args, "allowpartialdata")
+		nv <- nlyr(x)
+		if (biastype > 0) {
+			# the bias is used to fit the model, and not to sample the background
+			if (!inherits(biasfile, "SpatRaster")) {
+				stop("'biasfile' must be a SpatRaster. It is needed because of the 'args' that you use", call.=FALSE)
 			}
+			bias <- biasfile[[1]]
+			compareGeom(bias, x[[1]], stopOnError=TRUE)
+			names(bias) <- ".bias"
+			x <- c(x, bias)
+			biasfile <- NULL
 		}
 		path <- .get_path(path)
 
@@ -180,7 +258,9 @@ setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"),
 		}
 
 		lpv <- nrow(pv)
-		pv <- stats::na.omit(pv)
+		use <- .me_use(pv[, 1:nv, drop=FALSE], partial)
+		if (biastype > 0) use <- use & !is.na(pv$.bias)
+		pv <- pv[use, , drop=FALSE]
 		nas <- lpv - nrow(pv)
 		if (nas > 0) {
 			if (nas >= 0.5 * lpv) {
@@ -243,7 +323,11 @@ setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"),
 #		}
 		
 		p <- c(rep(1, nrow(pv)), rep(0, nrow(av)))
-		MaxEnt(v, p, path=path, args=args, java=java, fix=fix, ...)	
+		if (biastype > 0) {
+			MaxEnt(v[, 1:nv, drop=FALSE], p, bias=v$.bias, path=path, args=args, java=java, fix=fix, ...)
+		} else {
+			MaxEnt(v, p, path=path, args=args, java=java, fix=fix, ...)
+		}
 	}
 )
 
@@ -280,10 +364,23 @@ setMethod("MaxEnt", signature(x="SpatRaster", p="ANY"),
 
 
 setMethod("MaxEnt", signature(x="data.frame", p="numeric"), 
-	function(x, p, args=NULL, path=NULL, silent=FALSE, java=FALSE, fix=TRUE, ...) {
+	function(x, p, args=NULL, path=NULL, silent=FALSE, java=FALSE, fix=TRUE, bias=NULL, ...) {
 	
+		.me_check_args(args)
+		if (!is.null(list(...)$biasfile)) {
+			stop("'biasfile' can only be used if 'x' is a SpatRaster. See argument 'bias'", call.=FALSE)
+		}
+		biastype <- .me_biastype(args, java)
+		if (biastype > 0) {
+			if (is.null(bias)) stop("argument 'bias' is needed because of the 'args' that you use", call.=FALSE)
+			if (length(bias) != nrow(x)) stop("the length of 'bias' must be the number of rows of 'x'", call.=FALSE)
+			.me_check_bias(bias)
+		} else if (!is.null(bias)) {
+			stop("'bias' can only be used together with args=\"factorbiasout\" or args=\"debiasaverages\"", call.=FALSE)
+		}
+
 		if (java) {
-			if (!MaxEnt(silent=TRUE)) {
+			if (!MaxEnt(silent=TRUE, java=TRUE)) {
 				stop("cannot use the Java version of MaxEnt. Is Java installed, and the 'rJava' package?")
 			}
 			# only for the C++ version
@@ -291,24 +388,17 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 		}
 		fix <- .mx_get_fix(fix)
 
-		x <- cbind(p, x)
-		x <- stats::na.omit(x)
-
-		bi <- grep("^biasfile=", trimws(args), ignore.case=TRUE)
-		if (length(bi) > 0) {
-			stop("'biasfile=' cannot be used here. Either use the 'biasfile' argument\nin the MaxEnt<SpatRaster> method or supply a bias-weighted background via 'a'.", call.=FALSE)
+		use <- stats::complete.cases(x)
+		if (.me_has_arg(args, "allowpartialdata")) {
+			use <- use | (p == 1 & .me_use(x, TRUE))
 		}
-
-		nodata <- grep("nodata=", args, value=TRUE)
-		if (length(nodata) == 1) {
-			nodata = as.numeric(strsplit(nodata, "=")[[1]][2])
-			x[is.na(x)] <- nodata			
-		} else {
-			x[is.na(x)] <- -9999 
+		use <- use & !is.na(p)
+		if (biastype > 0) {
+			use <- use & !is.na(bias)
+			bias <- bias[use]
 		}
-
-		p <- x[,1]
-		x <- x[, -1 ,drop=FALSE]
+		x <- x[use, , drop=FALSE]
+		p <- p[use]
 
 		me <- new("MaxEnt_model")
 		me@java <- java
@@ -332,6 +422,11 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 		#me@absence <- av
 		
 		if (java) {
+			# only with "allowpartialdata"
+			nodata <- grep("nodata=", args, value=TRUE)
+			nodata <- if (length(nodata) == 1) as.numeric(strsplit(nodata, "=")[[1]][2]) else -9999
+			pv[is.na(pv)] <- nodata
+
 			pv <- cbind(data.frame(species="species"), x=1:nrow(pv), y=1:nrow(pv), pv)
 			av <- cbind(data.frame(species="background"), x=1:nrow(av), y=1:nrow(av), av)
 		
@@ -356,7 +451,7 @@ setMethod("MaxEnt", signature(x="data.frame", p="numeric"),
 				stop(paste0("args not understood:\n", str))
 			}
 		} else {
-			raw2cum <- .mx_fit(pv, av, factors, args, dirout, fix)
+			raw2cum <- .mx_fit(pv, av, factors, args, dirout, fix, biastype, bias[p==1], bias[p==0])
 			replicates <- length(raw2cum)
 		}
 
@@ -441,7 +536,7 @@ setMethod("plot", signature(x="MaxEnt_model"),
 
 setMethod("predict", signature(object="MaxEnt_model_replicates"), 
 	function(object, x, ext=NULL, filename="", args="", ...) {
-		if (.maxent_java(object@models[[1]])) stopifnot(MaxEnt(silent=TRUE))
+		if (.maxent_java(object@models[[1]])) stopifnot(MaxEnt(silent=TRUE, java=TRUE))
 
 		n <- length(object@models)
 		if (filename != "") {
@@ -518,7 +613,7 @@ setMethod("predict", signature(object="MaxEnt_model"),
 
 		variables <- colnames(object@presence)
 		if (.maxent_java(object)) {
-			stopifnot(MaxEnt(silent=TRUE))
+			stopifnot(MaxEnt(silent=TRUE, java=TRUE))
 			args <- c(args, "")
 			lambdas <- paste(object@lambdas, collapse="\n")
 				

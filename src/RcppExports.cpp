@@ -11,19 +11,21 @@ Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
 // maxent_fit
-Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix background, Rcpp::NumericMatrix test, std::vector<std::string> names, std::vector<bool> categorical, Rcpp::List params, bool full);
-RcppExport SEXP _predicts_maxent_fit(SEXP presenceSEXP, SEXP backgroundSEXP, SEXP testSEXP, SEXP namesSEXP, SEXP categoricalSEXP, SEXP paramsSEXP, SEXP fullSEXP) {
+Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix background, Rcpp::NumericMatrix test, std::vector<double> pbias, std::vector<double> bbias, std::vector<std::string> names, std::vector<bool> categorical, Rcpp::List params, bool full);
+RcppExport SEXP _predicts_maxent_fit(SEXP presenceSEXP, SEXP backgroundSEXP, SEXP testSEXP, SEXP pbiasSEXP, SEXP bbiasSEXP, SEXP namesSEXP, SEXP categoricalSEXP, SEXP paramsSEXP, SEXP fullSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
     Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type presence(presenceSEXP);
     Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type background(backgroundSEXP);
     Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type test(testSEXP);
+    Rcpp::traits::input_parameter< std::vector<double> >::type pbias(pbiasSEXP);
+    Rcpp::traits::input_parameter< std::vector<double> >::type bbias(bbiasSEXP);
     Rcpp::traits::input_parameter< std::vector<std::string> >::type names(namesSEXP);
     Rcpp::traits::input_parameter< std::vector<bool> >::type categorical(categoricalSEXP);
     Rcpp::traits::input_parameter< Rcpp::List >::type params(paramsSEXP);
     Rcpp::traits::input_parameter< bool >::type full(fullSEXP);
-    rcpp_result_gen = Rcpp::wrap(maxent_fit(presence, background, test, names, categorical, params, full));
+    rcpp_result_gen = Rcpp::wrap(maxent_fit(presence, background, test, pbias, bbias, names, categorical, params, full));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -58,7 +60,7 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_predicts_maxent_fit", (DL_FUNC) &_predicts_maxent_fit, 7},
+    {"_predicts_maxent_fit", (DL_FUNC) &_predicts_maxent_fit, 9},
     {"_predicts_maxent_predict", (DL_FUNC) &_predicts_maxent_predict, 4},
     {"_predicts_maxent_split", (DL_FUNC) &_predicts_maxent_split, 5},
     {NULL, NULL, 0}

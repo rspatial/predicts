@@ -1,5 +1,10 @@
 # The C++ version. These tests do not need Java, except for the last part
 
+# is it available?
+expect_true(MaxEnt(silent=TRUE))
+expect_message(MaxEnt(), "C++ version of MaxEnt 3.4.4, with corrections", fixed=TRUE)
+expect_message(MaxEnt(fix=FALSE), "C\\+\\+ version of MaxEnt 3.4.4\n")
+
 n <- 230
 i <- 1:n
 p <- rep(1:0, c(30, 200))
@@ -61,7 +66,8 @@ f <- function() {
 expect_equal(f(), f())
 
 expect_error(MaxEnt(d, p, args="foo=1", java=FALSE, fix=FALSE), "args not understood")
-expect_error(MaxEnt(d, p, args="polyhedral", java=FALSE, fix=FALSE), "only supported")
+expect_error(MaxEnt(d, p, args="writeplotdata", java=FALSE, fix=FALSE), "only supported")
+expect_error(MaxEnt(d, p, args="manualreplicates"), "one set of presence records")
 m <- MaxEnt(d, p, java=FALSE, fix=FALSE)
 expect_error(predict(m, d, args="outputformat=cumulative"), "cumulative")
 expect_warning(predict(m, d, args="extrapolate=false"), "no effect")
@@ -117,8 +123,84 @@ x <- predict(m, r)
 expect_equal(extract(x, bg)[,1], predict(m, extract(r, bg)), tolerance=1e-6)
 
 
+# the bias cannot be a file name in args
+for (j in c(TRUE, FALSE)) {
+	expect_error(MaxEnt(r, occ, args="biasfile=xyz.tif", java=j), "Use argument 'biasfile'")
+	expect_error(MaxEnt(r, occ, args=c("-P", "biasfile=xyz.tif"), java=j), "Use argument 'biasfile'")
+	expect_error(MaxEnt(d, p, args="biasfile=xyz.tif", java=j), "Use argument 'biasfile'")
+	expect_error(MaxEnt(r, occ, args="factorbiasout=xyz.tif", java=j), "Use argument 'biasfile'")
+}
+bias <- clamp(init(r[[1]], "x") + 100, 1)
+expect_error(MaxEnt(r, occ, nbg=1000, args="factorbiasout"), "must be a SpatRaster")
+expect_error(MaxEnt(r, occ, nbg=1000, biasfile=bias, args="biastype=5"), "must be 0, 3 or 7")
+expect_error(MaxEnt(r, occ, nbg=1000, biasfile=bias, args=c("factorbiasout", "debiasaverages")), "one way")
+expect_error(MaxEnt(d, p, bias=rep(1, 230)), "factorbiasout")
+expect_error(MaxEnt(d, p, bias=1:2, args="factorbiasout"), "length")
+expect_error(MaxEnt(d, p, bias=0:229, args="factorbiasout"), "positive")
+
+# partial matching of "biasfile", and its use to sample the background
+expect_inherits(MaxEnt(r, occ, nbg=1000, bias=bias), "MaxEnt_model")
+
+# raster and data.frame input
+m1 <- MaxEnt(r, occ, bg, biasfile=bias, args="factorbiasout")
+v <- rbind(m1@presence, m1@absence)
+bv <- c(extract(bias, unique(cellFromXY(r, as.matrix(occ))))[,1], extract(bias, bg)[,1])
+m2 <- MaxEnt(v, rep(1:0, c(nrow(m1@presence), nrow(m1@absence))), bias=bv, args="biastype=3")
+expect_equal(m1@lambdas, m2@lambdas)
+
+# a constant bias makes no difference
+b <- rep(3, 230)
+x <- predict(MaxEnt(d, p, fix=FALSE), d)
+expect_equal(predict(MaxEnt(d, p, bias=b, args="factorbiasout", fix=FALSE), d), x, tolerance=1e-6)
+expect_equal(predict(MaxEnt(d, p, bias=b, args="debiasaverages", fix=22), d), x, tolerance=1e-6)
+# because of a mistake in Java
+expect_false(isTRUE(all.equal(predict(MaxEnt(d, p, bias=b, args="debiasaverages", fix=FALSE), d), x, tolerance=1e-3)))
+
+# the bias (u) is removed, but not the effect of z
+set.seed(1)
+z <- data.frame(z=runif(2000), u=runif(2000))
+b <- 0.05 + z$u^2
+i <- sample(2000, 300, replace=TRUE, prob=b * exp(3 * z$z))
+zz <- rbind(z[i,], z)
+pz <- rep(1:0, c(300, 2000))
+f <- function(...) cor(log(predict(MaxEnt(zz, pz, ...), z, args="raw")), z)
+expect_true(f()[2] > 0.5)
+for (a in c("factorbiasout", "debiasaverages", "priordistribution")) {
+	x <- f(bias=c(b[i], b), args=a)
+	expect_true(x[1] > 0.9)
+	expect_true(abs(x[2]) < 0.2)
+}
+
+# polyhedral features
+set.seed(1)
+hump <- data.frame(a=c(rnorm(50, 0.5, 0.05), runif(500)))
+a <- c("polyhedral", "nohinge", "nolinear")
+m <- MaxEnt(hump, rep(1:0, c(50, 500)), args=a)
+expect_true(any(grepl("^p", m@lambdas, fixed=TRUE)))
+expect_equal(m@results["a.contribution", 1], 100, check.attributes=FALSE)
+x <- predict(m, data.frame(a=c(0.1, 0.5, 0.9)))
+expect_true(x[2] > 2 * max(x[c(1, 3)]))
+
+# presences with some missing values
+dn <- d[, c("a", "b")]
+dn$a[1:5] <- NA
+dn$b[5:8] <- NA
+expect_equal(nrow(MaxEnt(dn, p)@presence), 22)
+for (fx in c(TRUE, FALSE)) {
+	m <- MaxEnt(dn, p, args="allowpartialdata", fix=fx)
+	# one record only has missing values
+	expect_equal(nrow(m@presence), 29)
+	expect_equal(colSums(is.na(m@presence)), c(a=4, b=3))
+	expect_equal(m@results["X.Training.samples", 1], 29, check.attributes=FALSE)
+	expect_false(anyNA(predict(m, d)))
+}
+expect_inherits(MaxEnt(dn, p, args=c("allowpartialdata", "replicates=3", "-J", "-P")), "MaxEnt_model_replicates")
+dn$b[1:30] <- NA
+expect_error(MaxEnt(dn, p, args="allowpartialdata"), "no data for: b")
+
+
 # compare with Java
-if (!isTRUE(suppressWarnings(MaxEnt(silent=TRUE)))) exit_file("MaxEnt is not available")
+if (!isTRUE(suppressWarnings(MaxEnt(silent=TRUE, java=TRUE)))) exit_file("MaxEnt is not available")
 
 for (j in seq_along(args)) {
 	m1 <- MaxEnt(d, p, args=args[[j]], java=TRUE)
@@ -131,4 +213,16 @@ for (j in seq_along(args)) {
 		fmt <- paste0("outputformat=", fmt)
 		expect_equal(predict(m1, d, args=fmt), predict(m2, d, args=fmt), tolerance=1e-6)
 	}
+}
+
+# bias in Java can only be used with raster files
+expect_error(MaxEnt(d, p, bias=rep(1, 230), args="factorbiasout", java=TRUE), "java=FALSE")
+dn <- d
+dn$a[1:5] <- NA
+dn$b[5:8] <- NA
+for (a in list("polyhedral", c("polyhedral", "nohinge"), "allowpartialdata")) {
+	m1 <- MaxEnt(dn, p, args=a, java=TRUE)
+	m2 <- MaxEnt(dn, p, args=a, java=FALSE, fix=FALSE)
+	expect_equal(m1@results[stats, 1], m2@results[stats, 1])
+	expect_equal(predict(m1, d), predict(m2, d), tolerance=1e-6)
 }

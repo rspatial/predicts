@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <stdexcept>
 #include "maxent.h"
 
 namespace maxent {
@@ -11,6 +12,8 @@ namespace maxent {
 // The standard deviation is as in DeLong et al. 1988, equation 2
 AUC getAUC(dvec d, dvec y, const Fix &fix) {
 	AUC out;
+	// presences with missing values
+	d.erase(std::remove_if(d.begin(), d.end(), [](double x) { return std::isnan(x); }), d.end());
 	if (d.empty() || y.empty()) return out;
 	std::sort(d.begin(), d.end());
 	std::sort(y.begin(), y.end());
@@ -51,13 +54,15 @@ AUC getAUC(dvec d, dvec y, const Fix &fix) {
 // QUIRK 11: a single permutation, always with the same random numbers
 dvec permutationImportance(const Data &d, const std::vector<std::string> &lambdas, const PredictOptions &opt, std::function<void()> interrupt) {
 	size_t nv = d.nvar();
-	size_t np = d.npres();
+	std::vector<size_t> pres;
+	for (size_t i=0; i<d.npres(); i++) if (d.complete(i)) pres.push_back(i);
+	size_t np = pres.size();
 	size_t n = np + d.nback();
 	Predictor model(lambdas, d.names);
 	std::vector<dvec> x(n, dvec(nv));
 	for (size_t j=0; j<nv; j++) {
 		for (size_t i=0; i<n; i++) {
-			x[i][j] = (i < np) ? d.presence[j][i] : d.background[j][i-np];
+			x[i][j] = (i < np) ? d.presence[j][pres[i]] : d.background[j][i-np];
 		}
 	}
 	auto auc = [&](int var, const std::vector<int> &perm) {
@@ -179,7 +184,10 @@ Evaluation evaluate(const Model &m, const Data &d, const Params &p) {
 	};
 	out.presenceRaw = m.sampleDensity(false);
 	for (double &x : out.presenceRaw) x /= m.densityNormalizer;
-	dvec train = rescale(m.sampleDensity(false));
+	dvec train;
+	for (double x : m.sampleDensity(false)) if (!std::isnan(x)) train.push_back(x);
+	if (train.empty()) throw std::runtime_error("there are no presence records without missing values");
+	train = rescale(train);
 	std::sort(train.begin(), train.end());
 	dvec test;
 	bool hastest = d.ntest() > 0;

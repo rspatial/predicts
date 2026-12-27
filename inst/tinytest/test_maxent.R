@@ -1,6 +1,6 @@
 # the Java version
 
-if (!isTRUE(suppressWarnings(MaxEnt(silent=TRUE)))) exit_file("MaxEnt is not available")
+if (!isTRUE(suppressWarnings(MaxEnt(silent=TRUE, java=TRUE)))) exit_file("MaxEnt is not available")
 
 set.seed(1)
 d <- data.frame(a=c(rnorm(30, 2), rnorm(200)), b=rnorm(230))

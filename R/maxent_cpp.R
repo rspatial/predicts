@@ -5,7 +5,7 @@
 
 # The translation has the same quirks as the Java software; see maxent_quirks.md for the numbers.
 # These are fixed with MaxEnt(fix=TRUE), the default. Change this line to change that selection
-.mx_fixes <- c(1L, 2L, 4L, 5L, 6L, 9L, 10L, 12L, 13L, 14L, 16L, 17L, 18L, 19L)
+.mx_fixes <- c(1L, 2L, 4L, 5L, 6L, 9L, 10L, 12L, 13L, 14L, 16L, 17L, 18L, 19L, 20L, 21L, 22L)
 # These are matters of choice. They are only fixed if they are asked for, for example with fix=c(1, 8)
 .mx_fixes_optional <- c(3L, 8L)
 
@@ -27,6 +27,7 @@
 
 # The parameters of the Java software: name, one letter flag, type (boolean, integer, double, string),
 # default value, allowed values, and status: supported, ignored (without effect in R) or not supported (x)
+# "factorbiasout", "priordistribution" and "debiasaverages" are file names in Java, but here the bias is an argument of MaxEnt
 .mx_parameters <- matrix(c(
 	"responsecurves", "P", "b", "false", "", "s",
 	"pictures", "", "b", "true", "", "i",
@@ -55,14 +56,14 @@
 	"replicatetype", "", "s", "crossvalidate", "crossvalidate|bootstrap|subsample", "s",
 	"perspeciesresults", "", "b", "false", "", "x",
 	"writebackgroundpredictions", "", "b", "false", "", "s",
-	"biasisbayesianprior", "", "b", "false", "", "x",
+	"biasisbayesianprior", "", "b", "false", "", "s",
 	"responsecurvesexponent", "", "b", "false", "", "s",
 	"linear", "l", "b", "true", "", "s",
 	"quadratic", "q", "b", "true", "", "s",
 	"product", "p", "b", "true", "", "s",
 	"threshold", "", "b", "false", "", "s",
 	"hinge", "h", "b", "true", "", "s",
-	"polyhedral", "", "b", "false", "", "x",
+	"polyhedral", "", "b", "false", "", "s",
 	"addsamplestobackground", "d", "b", "true", "", "s",
 	"addallsamplestobackground", "", "b", "false", "", "s",
 	"autorun", "a", "b", "false", "", "i",
@@ -89,7 +90,7 @@
 	"beta_categorical", "", "d", "-1", "", "s",
 	"beta_lqp", "", "d", "-1", "", "s",
 	"beta_hinge", "", "d", "-1", "", "s",
-	"biastype", "", "i", "0", "", "x",
+	"biastype", "", "i", "0", "", "s",
 	"logfile", "", "s", "maxent.log", "", "i",
 	"scientificpattern", "", "s", "#.#####e0", "", "i",
 	"cache", "", "b", "true", "", "i",
@@ -100,14 +101,14 @@
 	"togglespeciesselected", "E", "s", "", "", "x",
 	"togglelayerselected", "N", "s", "", "", "s",
 	"verbose", "v", "b", "false", "", "i",
-	"allowpartialdata", "", "b", "false", "", "x",
+	"allowpartialdata", "", "b", "false", "", "s",
 	"prefixes", "", "b", "true", "", "i",
 	"printversion", "", "b", "false", "", "x",
 	"nodata", "n", "i", "-9999", "", "s",
 	"nceas", "f", "b", "false", "", "x",
-	"factorbiasout", "", "s", "", "", "x",
-	"priordistribution", "", "s", "", "", "x",
-	"debiasaverages", "", "s", "", "", "x",
+	"factorbiasout", "", "b", "false", "", "s",
+	"priordistribution", "", "b", "false", "", "s",
+	"debiasaverages", "", "b", "false", "", "s",
 	"minclamping", "", "b", "false", "", "s",
 	"manualreplicates", "", "b", "false", "", "x"
 ), ncol=6, byrow=TRUE, dimnames=list(NULL, c("name", "flag", "type", "default", "allowed", "status")))
@@ -212,6 +213,9 @@
 
 	changed <- nms[!mapply(identical, par, defaults)]
 	changed <- c(changed, names(toggles)[lengths(toggles) > 0])
+	if ("manualreplicates" %in% changed) {
+		stop("'manualreplicates' cannot be used because there is only one set of presence records. Use 'replicates', or fit a model for each set", call.=FALSE)
+	}
 	no <- changed[changed %in% nms[tab[, "status"] == "x"]]
 	if (length(no) > 0) {
 		stop("only supported with java=TRUE: ", paste(no, collapse=", "), call.=FALSE)
@@ -270,14 +274,13 @@
 }
 
 
-# Is there a value that indicates missing data?
-.mx_nodata <- function(x, nodata, what) {
+# Find the records without missing data. There may be a value that indicates missing data.
+.mx_hasdata <- function(x, nodata, what) {
 	i <- rowSums(x == nodata) > 0
 	if (any(i)) {
 		warning(sum(i), " ", what, " records with nodata value ", nodata, " were removed", call.=FALSE)
-		x <- x[!i, , drop=FALSE]
 	}
-	x
+	!i
 }
 
 
@@ -289,17 +292,22 @@
 	}
 	d <- d[trimws(d[[1]]) == "species", , drop=FALSE]
 	if (nrow(d) == 0) stop("there are no records for 'species' in ", f, call.=FALSE)
-	.mx_nodata(as.matrix(d[, vars, drop=FALSE]), nodata, "test")
+	d <- as.matrix(d[, vars, drop=FALSE])
+	d[.mx_hasdata(d, nodata, "test"), , drop=FALSE]
 }
 
 
 # "pv" and "av" have the values for the presence and background locations, "factors" the names of the
 # categorical variables. "fix" the numbers of the quirks
-# to fix. Writes the output files to "path" and returns, for each replicate, the raw and cumulative values
+# to fix. "biastype" says how to use the sampling bias (0, 3 or 7) and "pb" and "ab" are the bias for "pv" and "av".
+# Writes the output files to "path" and returns, for each replicate, the raw and cumulative values
 # for the background (these are only computed if they are needed for predict)
-.mx_fit <- function(pv, av, factors, args, path, fix) {
+.mx_fit <- function(pv, av, factors, args, path, fix, biastype=0L, pb=NULL, ab=NULL) {
 
 	par <- .mx_args(args)
+	par$biastype <- biastype
+	pb <- as.numeric(pb)
+	ab <- as.numeric(ab)
 	par$fix <- fix
 	# QUIRK 2: continue until the model has converged, unless the user set these values
 	if (2 %in% fix) {
@@ -320,8 +328,17 @@
 	pv <- as.matrix(pv[, vars, drop=FALSE])
 	av <- as.matrix(av[, vars, drop=FALSE])
 	if (!(is.numeric(pv) && is.numeric(av))) stop("all variables must be numeric or factor", call.=FALSE)
-	pv <- .mx_nodata(pv, par$nodata, "presence")
-	av <- .mx_nodata(av, par$nodata, "background")
+	if (par$allowpartialdata) {
+		pv[pv == par$nodata] <- NA
+		i <- rowSums(!is.na(pv)) > 0
+	} else {
+		i <- .mx_hasdata(pv, par$nodata, "presence")
+	}
+	pv <- pv[i, , drop=FALSE]
+	if (biastype > 0) pb <- pb[i]
+	i <- .mx_hasdata(av, par$nodata, "background")
+	av <- av[i, , drop=FALSE]
+	if (biastype > 0) ab <- ab[i]
 	storage.mode(pv) <- "double"
 	storage.mode(av) <- "double"
 	np <- nrow(pv)
@@ -362,14 +379,23 @@
 		s <- splits[[i]]
 		if (length(s$train) == 0) stop("there are no training records", call.=FALSE)
 		if (hastest) {
+			# only use complete records for testing
+			s$test <- s$test[stats::complete.cases(pv[s$test, , drop=FALSE])]
 			if (length(s$test) == 0) stop("there are no test records", call.=FALSE)
 			tst <- pv[s$test, , drop=FALSE]
 		}
 		trn <- pv[s$train, , drop=FALSE]
+		trb <- if (biastype > 0) pb[s$train] else pb
+		if (anyNA(trn)) {
+			empty <- colSums(!is.na(trn)) == 0
+			if (any(empty)) stop("the presence records have no data for: ", paste(vars[empty], collapse=", "), call.=FALSE)
+		}
 		name <- if (reps > 1) paste0("species_", i-1) else "species"
-		m <- .maxent_fit(trn, av, tst, vars, iscat, par, TRUE)
+		m <- .maxent_fit(trn, av, tst, trb, ab, vars, iscat, par, TRUE)
+		# QUIRK 21
+		if (!is.null(m$presencedata)) trn[] <- m$presencedata
 		.mx_write(m, name, path, par, trn, av, iscat, s, usefile)
-		curves[i] <- list(.mx_curves(m, trn, av, iscat, par))
+		curves[i] <- list(.mx_curves(m, trn, av, iscat, par, trb, ab))
 		html <- if (reps > 1) paste0("maxent_", i-1, ".html") else "maxent.html"
 		.mx_report(m, name, file.path(path, html), par, nrow(trn), nrow(tst), curves[[i]])
 		results[[i]] <- m$results
@@ -418,6 +444,8 @@
 	}
 	d <- data.frame(xy, xy, kind, d)
 	names(d) <- c("X", "Y", "Test or train", "Raw prediction", "Cumulative prediction", paste(prob, "prediction"))
+	# there is no prediction for records with missing values
+	d <- d[!is.na(d[[4]]), ]
 	csv(d, "_samplePredictions.csv")
 
 	d <- data.frame(colnames(trn), tolower(iscat), .mx_averages(m, trn, av, iscat))
@@ -443,7 +471,7 @@
 # The mean, or for a categorical variable the most common class, for the presences
 .mx_averages <- function(m, trn, av, iscat) {
 	sapply(seq_along(iscat), function(i) {
-		if (!iscat[i]) return(mean(trn[,i]))
+		if (!iscat[i]) return(mean(trn[,i], na.rm=TRUE))
 		u <- sort(unique(c(av[,i], trn[m$added, i])))
 		u[which.max(tabulate(match(trn[,i], u), length(u)))]
 	})
@@ -478,12 +506,13 @@
 }
 
 
-.mx_curves <- function(m, trn, av, iscat, par) {
+.mx_curves <- function(m, trn, av, iscat, par, trb, ab) {
 	if (!par$responsecurves) return(NULL)
 	vars <- colnames(trn)
 	avg <- .mx_averages(m, trn, av, iscat)
 	# the background with the added presences
 	pts <- rbind(av, trn[m$added, , drop=FALSE])
+	if (length(trb) > 0) ab <- c(ab, trb[m$added])
 	par1 <- par
 	par1$addsamplestobackground <- FALSE
 	marginal <- only <- list()
@@ -491,7 +520,7 @@
 		marginal[[i]] <- .mx_curve(m$lambdas, vars, i, avg, pts[,i], iscat[i], par, m$background)
 		if (par$linear || par$quadratic || par$threshold || par$hinge) {
 			# a model with only this variable
-			one <- try(.maxent_fit(trn[, i, drop=FALSE], pts[, i, drop=FALSE], trn[0, i, drop=FALSE], vars[i], iscat[i], par1, FALSE), silent=TRUE)
+			one <- try(.maxent_fit(trn[, i, drop=FALSE], pts[, i, drop=FALSE], trn[0, i, drop=FALSE], trb, ab, vars[i], iscat[i], par1, FALSE), silent=TRUE)
 			if (inherits(one, "try-error")) next
 			raw <- par1
 			raw$outputformat <- "raw"

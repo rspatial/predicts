@@ -29,9 +29,9 @@ The Java software was always used before version 0.2-3 of this package. Use \cod
 		biasfile=NULL, args=NULL, path=NULL, java=FALSE, fix=TRUE, ...)
 
 \S4method{MaxEnt}{data.frame,numeric}(x, p, args=NULL, path=NULL, silent=FALSE, java=FALSE, 
-		fix=TRUE, ...)
+		fix=TRUE, bias=NULL, ...)
 
-\S4method{MaxEnt}{missing,missing}(x, p, silent=FALSE, ...)
+\S4method{MaxEnt}{missing,missing}(x, p, silent=FALSE, java=FALSE, fix=TRUE, ...)
 }
 
 \arguments{
@@ -45,15 +45,17 @@ If \code{x} is a data.frame, \code{p} should be a vector with a length equal to 
 
 \item{nbg}{Number of background points to use. These are sampled randomly, without replacement, from the cells that are not \code{NA} in the first predictor variable. Ignored if background points are specified with argument \code{a}} 
 
-\item{biasfile}{Optional \code{SpatRaster} giving sampling weights for the background data. Only used if \code{x} is a SpatRaster and \code{a} is \code{NULL} to draw background points with probability proportional to the (non-negative) cell values. This is equivalent to MaxEnt's own \code{biasfile=} option, which is not supported here}
+\item{biasfile}{Optional \code{SpatRaster} with the relative sampling effort. Only used if \code{x} is a SpatRaster. By default, it is used to draw background points with probability proportional to the (non-negative) cell values, and it can only be used if \code{a} is \code{NULL}. It can also be used to fit the model with \code{args="factorbiasout"} or \code{args="debiasaverages"}. In that case, the values must be positive. See the section on sampling bias}
 
-\item{args}{character. Additional argument that can be passed to MaxEnt. See the MaxEnt help for more information. The R MaxEnt function only uses the arguments relevant to model fitting. There is no point in using args='outputformat=raw' when *fitting* the model; but you can use arguments relevant for *prediction* when using the predict function. Some other arguments do not apply at all to the R implementation. An example is 'outputfiletype', because the 'predict' function has its own 'filename' argument for that. Note that \code{biasfile=...} in \code{args} is not supported; use the \code{biasfile} argument instead}
+\item{bias}{numeric. The relative sampling effort (positive values) for each row in \code{x}, if \code{x} is a data.frame. Only used, and required, with \code{args="factorbiasout"} or \code{args="debiasaverages"}. See the section on sampling bias}
+
+\item{args}{character. Additional argument that can be passed to MaxEnt. See the MaxEnt help for more information. The R MaxEnt function only uses the arguments relevant to model fitting. There is no point in using args='outputformat=raw' when *fitting* the model; but you can use arguments relevant for *prediction* when using the predict function. Some other arguments do not apply at all to the R implementation. An example is 'outputfiletype', because the 'predict' function has its own 'filename' argument for that. Note that \code{args="biasfile=..."} is not supported; use the \code{biasfile} argument instead}
 
 \item{removeDuplicates}{Boolean. If \code{TRUE}, duplicate presence points (that fall in the same grid cell) are removed}
 
 \item{path}{character. Optional argument to set where you want the MaxEnt output files to be stored. This allows you to permanently keep these files. If not supplied the MaxEnt files will be stored in a temporary file. These are the files that are shown in a browser when typing the model name or when you use "show(model)"}
 
-\item{silent}{Boolean. If \code{TRUE} a message is printed}
+\item{silent}{Boolean. If \code{TRUE}, no message is printed}
 
 \item{java}{logical. If \code{FALSE} the C++ version is used. If \code{TRUE} the original Java software is used. See Details}
 
@@ -86,6 +88,9 @@ With \code{fix=TRUE} these corrections are made in the C++ version:
 \strong{16}, \strong{19} \tab thresholds are not affected by rounding errors, and ties are treated consistently\cr
 \strong{17} \tab "extrapolate", "minclamping" and "fadebyclamping" can be used in \code{predict}\cr
 \strong{18} \tab "outputformat=cumulative" can be used in \code{predict}\cr
+\strong{20} \tab "polyhedral" features are included in the variable contributions\cr
+\strong{21} \tab with "allowpartialdata", missing values are not replaced by random values\cr
+\strong{22} \tab the standard deviation of hinge features with "debiasaverages"\cr
 }
 
 These changes are only made if you ask for them by number, for example with \code{fix=c(1,8)}:
@@ -95,10 +100,28 @@ These changes are only made if you ask for them by number, for example with \cod
 }
 }
 
+\section{Sampling bias}{
+The locations where a species was observed often reflect where people looked for it. If there is an estimate of the sampling effort, it can be used in three ways.
+
+By default, \code{biasfile} is used to sample the background with the same bias as the presence records. 
+
+With \code{args="factorbiasout"} (or \code{"biastype=3"}) the background is not biased. Instead, the background records are weighted by their bias when the model is fitted. The predictions are for the distribution without the bias. This is also what the Java software does if you select a bias file in its user interface.
+
+With \code{args="debiasaverages"} (or \code{"biastype=7"}) the presence records are weighted by the inverse of their bias, to estimate the unbiased averages of the features. This can be unstable if some presence records have a very low bias value; and it gives an error if these values are too variable.
+
+With \code{args="priordistribution"} (or \code{"biasisbayesianprior"}) the values are considered to be a prior distribution. The model is the same as with \code{"factorbiasout"}. The predictions are relative to the prior: multiply raw predictions with the prior to get the distribution.
+
+These \code{args} can only be used with \code{java=FALSE}, because the Java software can only use a bias if all data are in files. In Java, \code{factorbiasout}, \code{debiasaverages} and \code{priordistribution} are followed by a file name. Here you use argument \code{biasfile} (or \code{bias} if \code{x} is a data.frame) instead.
+}
+
+\section{Missing values}{
+Records with missing values are not used. With \code{args="allowpartialdata"}, presence records that have a value for at least one of the variables are used. For each variable, the records that have a value are used to fit the model. The AUC, thresholds and other evaluation statistics are only based on the complete records. Background records with missing values are never used.
+}
+
 \value{
 An object of class 'MaxEnt_model'. Or a 'MaxEnt_model_replicates' object if you use 'replicates=' as part of the \code{args} argument. 
 
-If the function is run without any arguments a boolean value is returned (\code{TRUE} if the Java version of MaxEnt can be used).
+If \code{x} and \code{p} are missing, a boolean value is returned to indicate if MaxEnt can be used. That is always \code{TRUE} for the C++ version. Use \code{MaxEnt(java=TRUE)} to find out if the Java version can be used.
 }
 
 \seealso{
@@ -118,8 +141,11 @@ Jane Elith, Steven J. Phillips, Trevor Hastie, Miroslav Dudik, Yung En Chee, Col
 
 \examples{
 
-# is the Java version available? (it is only used with java=TRUE)
+# which version is used?
 MaxEnt()
+
+# can the Java version be used?
+MaxEnt(java=TRUE)
 
 \donttest{
 # get predictor variables
@@ -147,6 +173,13 @@ mq <- MaxEnt(preds, occtrain, fix=FALSE)
 
 # use "args"
 me2 <- MaxEnt(preds, occtrain, args=c("-J", "-P"))
+
+# made-up sampling effort: more in the east
+effort <- mask(init(preds[[1]], "x") + 130, preds[[1]])
+# use it to sample the background
+mb1 <- MaxEnt(preds, occtrain, biasfile=effort)
+# or factor it out
+mb2 <- MaxEnt(preds, occtrain, biasfile=effort, args="factorbiasout")
 
 # plot showing importance of each variable
 plot(me)

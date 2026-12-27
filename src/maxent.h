@@ -79,7 +79,7 @@ class Fix {
 		void add(int i) { if (i > 0 && i < size) fixed[i] = true; }
 		bool operator[](int i) const { return fixed[i]; }
 	private:
-		static const int size = 20;
+		static const int size = 24;
 		bool fixed[size] = {false};
 };
 
@@ -87,28 +87,52 @@ struct Data {
 	std::vector<std::string> names;
 	std::vector<bool> categorical;
 	// first index is the variable, second index is the record
+	// presence records may have missing values (NaN) if "allowpartialdata" is used
 	std::vector<dvec> background, presence, test;
+	// the sampling bias; empty if there is none
+	dvec backgroundBias, presenceBias;
 	size_t nvar() const { return names.size(); }
 	size_t npres() const { return presence.empty() ? 0 : presence[0].size(); }
 	size_t nback() const { return background.empty() ? 0 : background[0].size(); }
 	size_t ntest() const { return test.empty() ? 0 : test[0].size(); }
 	Data subset(const std::vector<size_t> &vars) const;
+	// does this presence record have a value for all variables?
+	bool complete(size_t i) const;
+	bool allComplete() const;
+	// QUIRK 21: replace missing values of the presences that are added to the background ("toAdd")
+	void fillMissing(bool all);
+	std::vector<size_t> toAdd;
 };
 
+// What to do with the sampling bias. FACTOR_OUT: multiply the density with the bias when fitting the model.
+// DEBIAS_AVERAGES: divide the values for the presences by the bias. The numbers are from Java (Layer.java)
+enum BiasType { NO_BIAS=0, FACTOR_OUT=3, DEBIAS_AVERAGES=7 };
+
 struct Params {
-	bool linear=true, quadratic=true, product=true, threshold=false, hinge=true, autofeature=true;
+	bool linear=true, quadratic=true, product=true, threshold=false, hinge=true, polyhedral=false, autofeature=true;
 	bool doclamp=true, addsamples=true, addallsamples=false, dosqrtcat=false, logistic=false;
 	int lq2lqpt=80, l2lq=10, hingethr=15, maxiter=500, parallelfreq=30;
 	double betamultiplier=1, convergence=0.00001, prevalence=0.5;
 	double beta_threshold=-1, beta_categorical=-1, beta_lqp=-1, beta_hinge=-1;
 	std::map<std::string, double> featurebeta;
+	BiasType bias=NO_BIAS;
 	Fix fix;
 };
 
 
 // ---- features ----
 
-enum FeatureType { BINARY, LINEAR, SQUARE, PRODUCT, THRESHOLD, HINGE };
+enum FeatureType { BINARY, LINEAR, SQUARE, POLYHEDRAL, PRODUCT, THRESHOLD, HINGE };
+
+// The average, standard deviation and maximum of 1/bias. The confidence interval for the mean of a feature
+// is divided by that of 1/bias. The values are all 1 if this is not used
+struct InverseBias {
+	double avg=1, std=0, max=1;
+	size_t n=1;
+	dvec samples; // 1/bias for the presences, empty if this is not used
+	double sample(size_t i) const { return samples.empty() ? 1.0 : samples[i]; }
+};
+
 
 struct Feature {
 	FeatureType type;
@@ -140,7 +164,7 @@ struct Generator {
 	double maxVal=0;
 	double value(int i) const { return (i < 0) ? samples[-i-1] : points[i]; }
 	double eval(double d, size_t i) const;
-	void initialize(double minDeviation, bool skipZero);
+	void initialize(double minDeviation, const InverseBias &bias, const Fix &fix);
 	void updateExpectations(const dvec &density, double densityNormalizer);
 	std::unique_ptr<Feature> make(size_t i) const;
 };
@@ -169,6 +193,7 @@ class Model {
 		double testGain() const;
 		double occurrenceProbability(double raw) const;
 		std::vector<dvec> points; // background with the added presences, by variable
+		dvec pointBias; // the bias for these points
 		std::vector<size_t> added; // the presences that were added to the background
 
 	private:
@@ -178,10 +203,13 @@ class Model {
 		std::vector<std::unique_ptr<Feature>> features;
 		std::vector<std::unique_ptr<Generator>> generators;
 		dvec dens, linpred;
+		dvec biasDist; // scaled bias, empty if this is not used
+		InverseBias inverseBias;
 		double reg=0, oldLoss=0, minDeviation=0.001;
 		int iteration=0;
 
 		void addPresences();
+		void setBias();
 		void setBetas();
 		void makeFeatures();
 		void makeFeature(FeatureType type, const std::vector<size_t> &vars, const std::string &name,

@@ -17,7 +17,74 @@ Data Data::subset(const std::vector<size_t> &vars) const {
 		out.presence.push_back(presence[v]);
 		if (!test.empty()) out.test.push_back(test[v]);
 	}
+	out.backgroundBias = backgroundBias;
+	out.presenceBias = presenceBias;
 	return out;
+}
+
+
+bool Data::complete(size_t i) const {
+	for (const dvec &v : presence) if (std::isnan(v[i])) return false;
+	return true;
+}
+
+
+bool Data::allComplete() const {
+	for (size_t i=0; i<npres(); i++) if (!complete(i)) return false;
+	return true;
+}
+
+
+// The (sorted) hash of the background records, to find records with the same data.
+class RecordHash {
+	public:
+		RecordHash(const Data &d, JavaRandom &rng) : data(d), rnd(d.nvar()), hash(d.nback(), 0) {
+			for (double &r : rnd) r = rng.nextDouble();
+			// the bias is treated as another variable
+			biased = !data.backgroundBias.empty();
+			if (biased) biasrnd = rng.nextDouble();
+			for (size_t j=0; j<rnd.size(); j++) {
+				for (size_t i=0; i<hash.size(); i++) hash[i] += rnd[j] * data.background[j][i];
+			}
+			if (biased) {
+				for (size_t i=0; i<hash.size(); i++) hash[i] += biasrnd * data.backgroundBias[i];
+			}
+			std::sort(hash.begin(), hash.end());
+		}
+		// Is there a background record with the same data as this presence? If not, it can be added
+		bool find(size_t i, bool add) {
+			double r = 0;
+			for (size_t j=0; j<rnd.size(); j++) {
+				if (!std::isnan(data.presence[j][i])) r += rnd[j] * data.presence[j][i];
+			}
+			if (biased) r += biasrnd * data.presenceBias[i];
+			bool found = std::binary_search(hash.begin(), hash.end(), r);
+			if (add && !found) hash.insert(std::upper_bound(hash.begin(), hash.end(), r), r);
+			return found;
+		}
+	private:
+		const Data &data;
+		dvec rnd, hash;
+		bool biased;
+		double biasrnd=0;
+};
+
+
+void Data::fillMissing(bool all) {
+	JavaRandom rng(0);
+	RecordHash hash(*this, rng);
+	toAdd.clear();
+	for (size_t i=0; i<npres(); i++) {
+		if (all || !hash.find(i, false)) toAdd.push_back(i);
+	}
+	for (dvec &v : presence) {
+		dvec values;
+		for (size_t i : toAdd) if (!std::isnan(v[i])) values.push_back(v[i]);
+		if (values.empty()) continue;
+		for (size_t i : toAdd) {
+			if (std::isnan(v[i])) v[i] = values[rng.nextInt((int)values.size())];
+		}
+	}
 }
 
 
@@ -46,9 +113,17 @@ static double precision(double f) {
 
 
 // The middle and half-width of the confidence interval for the mean of a feature.
-static void setInterval(double avg, double std, size_t n, double beta, double &mid, double &dev) {
+static void setInterval(double avg, double std, size_t n, double beta, const InverseBias &bias, double &mid, double &dev) {
 	double low  = avg - beta / std::sqrt((double)n) * std;
 	double high = avg + beta / std::sqrt((double)n) * std;
+	if (!bias.samples.empty()) {
+		double w = beta / std::sqrt((double)bias.n) * bias.std;
+		if (bias.avg - w <= 0) {
+			throw std::runtime_error("the bias of the presence records is too variable to debias the averages");
+		}
+		low = low / (bias.avg + w);
+		high = high / (bias.avg - w);
+	}
 	mid = 0.5 * (low + high);
 	dev = 0.5 * (high - low);
 }
@@ -62,21 +137,22 @@ double Generator::eval(double d, size_t i) const {
 }
 
 
-void Generator::initialize(double minDeviation, bool skipZero) {
+void Generator::initialize(double minDeviation, const InverseBias &bias, const Fix &fix) {
 
 	int np = (int)points.size();
-	int ns = (int)samples.size();
-	int nv = np + ns;
-
-	sorted.resize(nv);
+	sorted.resize(np);
 	for (int i=0; i<np; i++) sorted[i] = i;
-	for (int i=0; i<ns; i++) sorted[np+i] = -i-1;
+	for (size_t i=0; i<samples.size(); i++) {
+		if (!std::isnan(samples[i])) sorted.push_back(-(int)i-1);
+	}
+	int nv = (int)sorted.size();
+	int ns = nv - np;
 	std::stable_sort(sorted.begin(), sorted.end(), [this](int a, int b) { return value(a) < value(b); });
 
 	double prec = std::numeric_limits<double>::infinity();
 	for (int i : sorted) {
 		// the precision of zero is zero
-		if (skipZero && value(i) == 0) continue;
+		if (fix[5] && value(i) == 0) continue;
 		prec = std::min(prec, precision(value(i)));
 	}
 
@@ -102,8 +178,13 @@ void Generator::initialize(double minDeviation, bool skipZero) {
 	last = nthr;
 	if (!hinge) {
 		// only use thresholds within the range of the presences
-		double smin = *std::min_element(samples.begin(), samples.end());
-		double smax = *std::max_element(samples.begin(), samples.end());
+		double smin = std::numeric_limits<double>::infinity();
+		double smax = -smin;
+		for (double d : samples) {
+			if (std::isnan(d)) continue;
+			smin = std::min(smin, d);
+			smax = std::max(smax, d);
+		}
 		int i;
 		for (i=0; i<nthr; i++) if (smin <= thr[i]) break;
 		first = i;
@@ -111,36 +192,42 @@ void Generator::initialize(double minDeviation, bool skipZero) {
 		last = i;
 	}
 
-	double sum1=0, sum2=0, n=ns, wsum=0;
+	// with a weight w (1/bias; normally 1): sums of wx, (wx)^2, w, w^2 and w^2 x
+	double sum1=0, sum2=0, n=ns, wsum=0, wsum2=0, w2sum1=0;
+	double half = bias.max / 2;
 	for (int i=nv-1; i>=0; i--) {
 		if (sorted[i] < 0) {
-			double val = hinge ? value(sorted[i]) : 1.0;
+			double w = bias.sample(-sorted[i]-1);
+			double val = hinge ? value(sorted[i]) * w : w;
 			sum1 += val;
 			sum2 += val * val;
-			wsum += 1;
+			wsum += w;
+			wsum2 += w * w;
+			w2sum1 += val * w;
 		}
 		int k = valToThr[i];
 		if (k < first || k >= last) continue;
-		double avg, std = 0.5;
+		double avg, std = half;
 		if (hinge) {
 			double t = thr[k];
 			double csum1 = (sum1 - t * wsum) / (maxVal - t);
-			double csum2 = (sum2 - 2 * sum1 * t + t * t * wsum) / (maxVal - t) / (maxVal - t);
+			// QUIRK 22: the sum of wx is used instead of that of w^2 x; these are the same without bias
+			double csum2 = (sum2 - 2 * (fix[22] ? w2sum1 : sum1) * t + t * t * wsum2) / (maxVal - t) / (maxVal - t);
 			avg = csum1 / n;
 			if (ns > 1) {
 				std = (csum2 < n * avg * avg) ? 0.0 : std::sqrt((csum2 - n * avg * avg) / (n - 1));
-				std = std::min(std, 0.5);
+				std = std::min(std, half);
 				// QUIRK 7: there is a minimum for hinge features, but not for the other features
-				std = std::max(std, 1 / std::sqrt(n));
+				std = std::max(std, bias.max / std::sqrt(n));
 			}
 		} else {
 			avg = sum1 / n;
 			if (ns > 1) {
 				std = (sum2 < n * avg * avg) ? 0.0 : std::sqrt((sum2 - n * avg * avg) / (n - 1));
-				std = std::min(std, 0.5);
+				std = std::min(std, half);
 			}
 		}
-		setInterval(avg, std, ns, beta, sampleExpectation[k], sampleDeviation[k]);
+		setInterval(avg, std, ns, beta, bias, sampleExpectation[k], sampleDeviation[k]);
 		sampleDeviation[k] = std::max(sampleDeviation[k], minDeviation);
 	}
 }
@@ -197,6 +284,7 @@ Model::Model(const Data &d, const Params &p, std::function<void()> interrupt) : 
 	if (data.nback() == 0) throw std::runtime_error("there are no background records");
 	minDeviation *= par.betamultiplier;
 	addPresences();
+	setBias();
 	setBetas();
 	makeFeatures();
 	setSampleExpectations();
@@ -206,32 +294,65 @@ Model::Model(const Data &d, const Params &p, std::function<void()> interrupt) : 
 // Add presences to the background if their combination of values does not occur there
 void Model::addPresences() {
 	points = data.background;
+	pointBias = data.backgroundBias;
 	npoints = data.nback();
 	if (!(par.addsamples || par.addallsamples)) return;
 
 	// Records are compared with a hash
 	JavaRandom rng(0);
-	size_t nv = data.nvar();
-	dvec rnd(nv);
-	for (double &r : rnd) r = rng.nextDouble();
-	dvec hash(npoints, 0);
-	for (size_t j=0; j<nv; j++) {
-		for (size_t i=0; i<npoints; i++) hash[i] += rnd[j] * points[j][i];
+	RecordHash hash(data, rng);
+	added = data.toAdd;
+	for (size_t i=0; i<data.npres() && data.toAdd.empty(); i++) {
+		// QUIRK 21: Java fills in the missing values (see Data::fillMissing). Without that, these are not added
+		if (!data.complete(i)) continue;
+		// QUIRK 8: presences are not compared with each other
+		bool found = hash.find(i, par.fix[8]);
+		if (par.addallsamples || !found) added.push_back(i);
 	}
-	std::sort(hash.begin(), hash.end());
-	for (size_t i=0; i<data.npres(); i++) {
-		double r = 0;
-		for (size_t j=0; j<nv; j++) r += rnd[j] * data.presence[j][i];
-		if (par.addallsamples || !std::binary_search(hash.begin(), hash.end(), r)) {
-			added.push_back(i);
-			// QUIRK 8: presences are not compared with each other
-			if (par.fix[8]) hash.insert(std::upper_bound(hash.begin(), hash.end(), r), r);
-		}
-	}
-	for (size_t j=0; j<nv; j++) {
+	for (size_t j=0; j<data.nvar(); j++) {
 		for (size_t i : added) points[j].push_back(data.presence[j][i]);
 	}
+	if (!pointBias.empty()) {
+		for (size_t i : added) pointBias.push_back(data.presenceBias[i]);
+	}
 	npoints += added.size();
+}
+
+
+void Model::setBias() {
+	if (par.bias == NO_BIAS) return;
+	if (pointBias.size() != npoints || data.presenceBias.size() != data.npres()) {
+		throw std::runtime_error("the bias has the wrong length");
+	}
+	for (const dvec *v : std::vector<const dvec*>{&pointBias, &data.presenceBias}) {
+		for (double d : *v) if (!(d > 0)) throw std::runtime_error("the bias must be positive");
+	}
+	if (par.bias == FACTOR_OUT) {
+		biasDist = pointBias;
+		double mx = *std::max_element(biasDist.begin(), biasDist.end());
+		for (double &d : biasDist) d /= mx;
+	} else {
+		InverseBias &b = inverseBias;
+		double sum=0, sum2=0, mn=std::numeric_limits<double>::infinity();
+		b.max = 0;
+		for (double d : pointBias) {
+			mn = std::min(mn, 1/d);
+			b.max = std::max(b.max, 1/d);
+		}
+		for (double d : data.presenceBias) {
+			b.samples.push_back(1/d);
+			sum += 1/d;
+			sum2 += (1/d) * (1/d);
+		}
+		b.n = b.samples.size();
+		double n = (double)b.n;
+		b.avg = sum / n;
+		b.std = 0.5 * (b.max - mn);
+		if (b.n > 1) {
+			double s = (sum2 < n * b.avg * b.avg) ? 0.0 : std::sqrt((sum2 - n * b.avg * b.avg) / (n - 1));
+			b.std = std::min(s, b.std);
+		}
+	}
 }
 
 
@@ -285,7 +406,9 @@ void Model::makeFeature(FeatureType type, const std::vector<size_t> &vars, const
 	auto compute = [&](const std::vector<dvec> &from, dvec &to) {
 		if (from.empty()) return;
 		to = from[a];
-		if (type != LINEAR) {
+		if (type == POLYHEDRAL) {
+			for (double &d : to) d = (d - d * d) / 4.0;
+		} else if (type != LINEAR) {
 			for (size_t i=0; i<to.size(); i++) to[i] *= from[b][i];
 		}
 	};
@@ -337,7 +460,7 @@ void Model::makeFeatures() {
 			f->name = "(" + data.names[v] + "=" + to_string_java(target) + ")";
 			f->firstCategory = (i == 0);
 			for (double d : points[v]) f->points.push_back(d == target);
-			for (double d : data.presence[v]) f->samples.push_back(d == target);
+			for (double d : data.presence[v]) f->samples.push_back(std::isnan(d) ? d : (d == target));
 			if (data.ntest() > 0) {
 				for (double d : data.test[v]) f->test.push_back(d == target);
 			}
@@ -366,7 +489,10 @@ void Model::makeFeatures() {
 		nactive += par.linear;
 	}
 	if (square) {
-		for (size_t v : cont) makeFeature(SQUARE, {v}, data.names[v] + "^2", points, smp, tst);
+		for (size_t v : cont) {
+			makeFeature(SQUARE, {v}, data.names[v] + "^2", points, smp, tst);
+			if (par.polyhedral) makeFeature(POLYHEDRAL, {v}, data.names[v] + "^p", points, smp, tst);
+		}
 		nactive += cont.size();
 	}
 	if (product) {
@@ -394,7 +520,7 @@ void Model::makeFeatures() {
 			for (double &d : g->samples) d = -d;
 			for (double &d : g->test) d = -d;
 		}
-		g->initialize(minDeviation, par.fix[5]);
+		g->initialize(minDeviation, inverseBias, par.fix);
 		generators.push_back(std::move(g));
 		nactive++;
 	};
@@ -413,15 +539,31 @@ void Model::makeFeatures() {
 
 // the means of the features for the presences, and the regularization
 void Model::setSampleExpectations() {
-	double n = (double)data.npres();
+	const InverseBias &bias = inverseBias;
 	for (auto &f : features) {
-		double mn = *std::min_element(f->points.begin(), f->points.end());
-		double mx = *std::max_element(f->points.begin(), f->points.end());
-		double avg=0, std=0;
-		for (double d : f->samples) {
+		double mn, mx, avg=0, std=0;
+		if (bias.samples.empty()) {
+			mn = *std::min_element(f->points.begin(), f->points.end());
+			mx = *std::max_element(f->points.begin(), f->points.end());
+		} else {
+			mn = mx = f->points[0] / pointBias[0];
+			for (size_t i=1; i<npoints; i++) {
+				double d = f->points[i] / pointBias[i];
+				mn = std::min(mn, d);
+				mx = std::max(mx, d);
+			}
+		}
+		size_t cnt = 0;
+		for (size_t i=0; i<f->samples.size(); i++) {
+			double d = f->samples[i];
+			if (std::isnan(d)) continue;
+			d *= bias.sample(i);
 			avg += d;
 			std += d * d;
+			cnt++;
 		}
+		if (cnt == 0) throw std::runtime_error("there are no presence records with a value for " + f->name);
+		double n = (double)cnt;
 		double maxstd = 0.5 * (mx - mn);
 		if (n == 1) {
 			std = maxstd;
@@ -430,7 +572,7 @@ void Model::setSampleExpectations() {
 			std = (std < n * avg * avg) ? 0.0 : std::sqrt((std - n * avg * avg) / (n - 1));
 			std = std::min(std, maxstd);
 		}
-		setInterval(avg, std, data.npres(), f->beta, f->sampleExpectation, f->sampleDeviation);
+		setInterval(avg, std, cnt, f->beta, bias, f->sampleExpectation, f->sampleDeviation);
 		if (f->sampleDeviation < minDeviation) {
 			if (f->type == BINARY && f->sampleExpectation == 1) {
 				f->sampleDeviation = 1 / (2 * n);

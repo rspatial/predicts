@@ -17,6 +17,7 @@ void Model::setDensity(const std::vector<Feature*> &update) {
 	densityNormalizer = 0;
 	for (size_t i=0; i<npoints; i++) {
 		double d = std::exp(linpred[i] - linearPredictorNormalizer);
+		if (!biasDist.empty()) d *= biasDist[i];
 		dens[i] = d;
 		for (size_t j=0; j<nu; j++) sum[j] += d * update[j]->points[i];
 		densityNormalizer += d;
@@ -357,6 +358,13 @@ void Model::fit() {
 		if (f->isBinary() && f->sampleExpectation == 0) f->active = false;
 	}
 
+	// the number of points, or the sum of the scaled bias
+	double size = (double)npoints;
+	if (!biasDist.empty()) {
+		size = 0;
+		for (double d : biasDist) size += d;
+	}
+
 	reg = l1reg();
 	double newLoss = loss();
 	double previousLoss = std::numeric_limits<double>::infinity();
@@ -378,13 +386,18 @@ void Model::fit() {
 		} else if (iteration % testFrequency == 0) {
 			// QUIRK 2: the loss is compared with that of 20 iterations ago (see .mx_fit in R)
 			if (previousLoss - newLoss < par.convergence) break;
-			if (std::log((double)npoints) - newLoss > maxgain) break;
+			if (std::log(size) - newLoss > maxgain) break;
 			previousLoss = newLoss;
 		}
 	}
 	iterations = iteration;
-	gain = std::log((double)npoints) - loss();
+	gain = std::log(size) - loss();
 	unregularizedGain = gain + l1reg();
+	if (!biasDist.empty()) {
+		// the bias is only used to fit the model
+		biasDist.clear();
+		setDensity({});
+	}
 	entropy = 0;
 	for (double d : dens) {
 		double p = d / densityNormalizer;
@@ -451,7 +464,8 @@ dvec Model::contributions() const {
 	dvec out(data.nvar(), 0);
 	double sum = 0;
 	for (auto &f : features) {
-		if (f->contribution <= 0) continue;
+		// QUIRK 20: the contribution of polyhedral features is ignored
+		if (f->contribution <= 0 || (f->type == POLYHEDRAL && !par.fix[20])) continue;
 		for (size_t v : f->vars) out[v] += f->contribution / f->vars.size();
 	}
 	for (double d : out) sum += d;
@@ -478,6 +492,7 @@ dvec Model::pointDensity() const {
 }
 
 
+// NaN for presence records with missing values
 dvec Model::sampleDensity(bool test) const {
 	dvec out(test ? data.ntest() : data.npres(), 0);
 	for (auto &f : features) {
@@ -488,6 +503,9 @@ dvec Model::sampleDensity(bool test) const {
 	for (double &d : out) {
 		// QUIRK 9: -1 is used to indicate missing data
 		d = (d == -1 && !par.fix[9]) ? -1 : std::exp(d - linearPredictorNormalizer);
+	}
+	if (!test) {
+		for (size_t i=0; i<out.size(); i++) if (!data.complete(i)) out[i] = std::numeric_limits<double>::quiet_NaN();
 	}
 	return out;
 }

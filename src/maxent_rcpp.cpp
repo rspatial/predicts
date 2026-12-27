@@ -33,6 +33,7 @@ static Params get_params(Rcpp::List p) {
 	out.product = Rcpp::as<bool>(p["product"]);
 	out.threshold = Rcpp::as<bool>(p["threshold"]);
 	out.hinge = Rcpp::as<bool>(p["hinge"]);
+	out.polyhedral = Rcpp::as<bool>(p["polyhedral"]);
 	out.autofeature = Rcpp::as<bool>(p["autofeature"]);
 	out.doclamp = Rcpp::as<bool>(p["doclamp"]);
 	out.addsamples = Rcpp::as<bool>(p["addsamplestobackground"]);
@@ -51,6 +52,7 @@ static Params get_params(Rcpp::List p) {
 	out.beta_categorical = Rcpp::as<double>(p["beta_categorical"]);
 	out.beta_lqp = Rcpp::as<double>(p["beta_lqp"]);
 	out.beta_hinge = Rcpp::as<double>(p["beta_hinge"]);
+	out.bias = (BiasType) Rcpp::as<int>(p["biastype"]);
 	out.fix = get_fix(p);
 	Rcpp::NumericVector fb = p["featurebeta"];
 	if (fb.size() > 0) {
@@ -90,18 +92,24 @@ struct Results {
 };
 
 
+// "pbias" and "bbias" have the sampling bias for the presence and background records, or no values
 // [[Rcpp::export(name=".maxent_fit")]]
 Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix background, Rcpp::NumericMatrix test,
-		std::vector<std::string> names, std::vector<bool> categorical, Rcpp::List params, bool full) {
+		std::vector<double> pbias, std::vector<double> bbias, std::vector<std::string> names, std::vector<bool> categorical, Rcpp::List params, bool full) {
 
 	Data d;
 	d.names = names;
 	d.categorical = categorical;
 	d.presence = get_columns(presence);
 	d.background = get_columns(background);
+	d.presenceBias = pbias;
+	d.backgroundBias = bbias;
 	if (test.nrow() > 0) d.test = get_columns(test);
 	bool hastest = d.ntest() > 0;
 	Params p = get_params(params);
+	// QUIRK 21
+	bool fill = p.addsamples && !p.fix[21] && !d.allComplete();
+	if (fill) d.fillMissing(p.addallsamples);
 
 	Model m(d, p, check_interrupt);
 	m.fit();
@@ -153,6 +161,7 @@ Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix backgrou
 				// The points that were added to the background are those for the full model
 				Data dj = d.subset(vars);
 				for (size_t j=0; j<vars.size(); j++) dj.background[j] = m.points[vars[j]];
+				dj.backgroundBias = m.pointBias;
 				Params pj = p;
 				pj.addsamples = pj.addallsamples = false;
 				try {
@@ -229,6 +238,11 @@ Rcpp::List maxent_fit(Rcpp::NumericMatrix presence, Rcpp::NumericMatrix backgrou
 	std::vector<int> added(m.added.begin(), m.added.end());
 	for (int &i : added) i++;
 	out["added"] = added;
+	if (fill) {
+		Rcpp::NumericMatrix filled = Rcpp::clone(presence);
+		for (size_t j=0; j<nv; j++) std::copy(d.presence[j].begin(), d.presence[j].end(), filled.column(j).begin());
+		out["presencedata"] = filled;
+	}
 	return out;
 }
 

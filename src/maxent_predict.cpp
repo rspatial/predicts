@@ -47,8 +47,10 @@ Predictor::Predictor(const std::vector<std::string> &lambdas, const std::vector<
 			t.type = SQUARE;
 			t.v1 = find(d.substr(0, i));
 			t.clamp1 = rangeIndex[t.v1] >= 0;
-		} else if (d.find("^p") != std::string::npos) {
-			throw std::runtime_error("polyhedral features are not supported");
+		} else if ((i = d.find("^p")) != std::string::npos) {
+			t.type = POLYHEDRAL;
+			t.v1 = find(d.substr(0, i));
+			t.clamp1 = rangeIndex[t.v1] >= 0;
 		} else if ((i = d.find('=')) != std::string::npos) {
 			t.type = BINARY;
 			t.v1 = find(d.substr(1, i-1));
@@ -119,6 +121,9 @@ double Predictor::predict1(const std::vector<double> &x, const PredictOptions &o
 			} else if (t.type == SQUARE) {
 				v = base(x, t.v1, clamp && t.clamp1, single);
 				v = v * v;
+			} else if (t.type == POLYHEDRAL) {
+				v = base(x, t.v1, clamp && t.clamp1, single);
+				v = (v - v * v) / 4.0;
 			} else {
 				v = base(x, t.v1, clamp && t.clamp1, single) * base(x, t.v2, clamp && t.clamp2, single);
 			}
